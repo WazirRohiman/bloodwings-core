@@ -1,0 +1,422 @@
+namespace blood_synth
+
+// =============================================================================
+// BLOODWINGS Launch Trailer Soundtrack — 100% Pure Blood v0.0.26 DSP Synthesizer
+// Driving 120 BPM Minimal Synth in D Minor (48 kHz, 16-bit Stereo WAV)
+// Synced to exact 22.933s cut timeline:
+//   0.00s - 2.90s  : Cold Open (warm sub + rising filtered 16th bass pulse)
+//   2.90s - 15.90s : Gameplay (120 BPM driving arp + muted kick + hats + plucks)
+//     9.25s - 11.0s: Bullet-Time Clutch Save low-pass dive & snap-back!
+//   15.90s - 19.83s: Replay Cut Studio (sleek half-time groove + pad + rim ticks)
+//   19.83s - 22.93s: End Card (resonant sub hit + D-minor add9 fade to silence)
+// =============================================================================
+
+priv const TAU: f64 = 6.28318530717958647692
+priv const SR: f64 = 48000.0
+priv const TOTAL_SAMPLES: u64 = 1100800 // 22.933333s exact match to 1376 frames @ 60fps
+
+priv fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
+    let u = std.f64.clamp((x - a) / (b - a), 0.0, 1.0)
+    u * u * (3.0 - 2.0 * u)
+}
+
+priv fn midi_to_hz(note: f64) -> f64 {
+    440.0 * std.f64.pow(2.0, (note - 69.0) / 12.0)
+}
+
+// Band-limited-ish warm analog sawtooth via 6 additive harmonics (zero harsh aliasing!)
+priv fn warm_saw(phase: f64) -> f64 {
+    let s1 = std.f64.sin(phase)
+    let s2 = std.f64.sin(phase * 2.0) * 0.50
+    let s3 = std.f64.sin(phase * 3.0) * 0.31
+    let s4 = std.f64.sin(phase * 4.0) * 0.21
+    let s5 = std.f64.sin(phase * 5.0) * 0.14
+    let s6 = std.f64.sin(phase * 6.0) * 0.08
+    (s1 + s2 + s3 + s4 + s5 + s6) * 0.52
+}
+
+// Deterministic xorshift64 for crisp hi-hats & subtle percussion noise
+@overflow(wrap)
+priv fn next_rng(state: u64) -> u64 {
+    let x = state ^ (state << 13)
+    let y = x ^ (x >> 7)
+    y ^ (y << 17)
+}
+
+priv fn rng_bipolar(state: u64) -> f64 {
+    let v = (state >> 40) & 16777215
+    (v.to_f64() / 8388607.5) - 1.0
+}
+
+// Driving D-minor 16th-note bass arp MIDI note lookup (bar_in_cycle: 0..3, step: 0..15)
+priv fn bass_arp_note(bar4: u64, step16: u64) -> f64 {
+    // Progression: Dm (bar 0) -> Bb (bar 1) -> C (bar 2) -> Am/Dm (bar 3)
+    let s = step16 % 8
+    if bar4 == 0 {
+        // D2=38, F2=41, G2=43, A2=45, C3=48
+        if s == 0 { 38.0 }
+        else if s == 1 { 38.0 }
+        else if s == 2 { 45.0 }
+        else if s == 3 { 38.0 }
+        else if s == 4 { 41.0 }
+        else if s == 5 { 38.0 }
+        else if s == 6 { 43.0 }
+        else { 41.0 }
+    } else if bar4 == 1 {
+        // Bb1=34, D2=38, F2=41, G2=43
+        if s == 0 { 34.0 }
+        else if s == 1 { 34.0 }
+        else if s == 2 { 41.0 }
+        else if s == 3 { 34.0 }
+        else if s == 4 { 38.0 }
+        else if s == 5 { 34.0 }
+        else if s == 6 { 43.0 }
+        else { 41.0 }
+    } else if bar4 == 2 {
+        // C2=36, E2=40, G2=43, A2=45
+        if s == 0 { 36.0 }
+        else if s == 1 { 36.0 }
+        else if s == 2 { 43.0 }
+        else if s == 3 { 36.0 }
+        else if s == 4 { 40.0 }
+        else if s == 5 { 36.0 }
+        else if s == 6 { 45.0 }
+        else { 43.0 }
+    } else {
+        // A1=33, C2=36, E2=40, G2=43
+        if s == 0 { 33.0 }
+        else if s == 1 { 33.0 }
+        else if s == 2 { 40.0 }
+        else if s == 3 { 33.0 }
+        else if s == 4 { 36.0 }
+        else if s == 5 { 33.0 }
+        else if s == 6 { 43.0 }
+        else { 40.0 }
+    }
+}
+
+// Sparse high minimal synth pluck (returns 0.0 for rest)
+priv fn lead_pluck_note(bar4: u64, step16: u64) -> f64 {
+    if bar4 == 0 {
+        if step16 == 0 { 69.0 }       // A4
+        else if step16 == 6 { 65.0 }  // F4
+        else if step16 == 10 { 64.0 } // E4
+        else if step16 == 14 { 62.0 } // D4
+        else { 0.0 }
+    } else if bar4 == 1 {
+        if step16 == 0 { 70.0 }       // Bb4
+        else if step16 == 6 { 69.0 }  // A4
+        else if step16 == 12 { 65.0 } // F4
+        else { 0.0 }
+    } else if bar4 == 2 {
+        if step16 == 0 { 67.0 }       // G4
+        else if step16 == 6 { 64.0 }  // E4
+        else if step16 == 10 { 67.0 } // G4
+        else if step16 == 14 { 69.0 } // A4
+        else { 0.0 }
+    } else {
+        if step16 == 0 { 72.0 }       // C5
+        else if step16 == 6 { 69.0 }  // A4
+        else if step16 == 12 { 64.0 } // E4
+        else { 0.0 }
+    }
+}
+
+priv fn push_i16_le(mut buf: std.bytes.Bytes, sample: f64) {
+    let clamped = std.f64.clamp(sample, -0.98, 0.98)
+    let scaled = (clamped * 32767.0).to_i64()
+    let u: u16 = if scaled < 0 { (scaled + 65536).to_u16() } else { scaled.to_u16() }
+    buf.push_u16_le(u)
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let args = std.os.args()
+        let out_path = if args.len() > 0 { args[0] } else { "bloodwings-ost.wav" }
+
+        let data_bytes: u32 = (TOTAL_SAMPLES * 4).to_u32()
+        let riff_size: u32 = 36 + data_bytes
+
+        let wav = std.bytes.Bytes.with_capacity(44 + TOTAL_SAMPLES * 4)
+        // Standard PCM WAV header (48 kHz, 16-bit stereo)
+        wav.push_str("RIFF")
+        wav.push_u32_le(riff_size)
+        wav.push_str("WAVE")
+        wav.push_str("fmt ")
+        wav.push_u32_le(16)     // PCM fmt chunk size
+        wav.push_u16_le(1)      // PCM format
+        wav.push_u16_le(2)      // Stereo
+        wav.push_u32_le(48000)  // Sample rate
+        wav.push_u32_le(192000) // Byte rate (48000 * 2 * 2)
+        wav.push_u16_le(4)      // Block align
+        wav.push_u16_le(16)     // Bits per sample
+        wav.push_str("data")
+        wav.push_u32_le(data_bytes)
+
+        // Synthesizer state
+        let dt = 1.0 / SR
+        let step_sec: f64 = 0.125 // 120 BPM 16th-note = 125 ms
+        let beat_sec: f64 = 0.500 // 120 BPM quarter-note = 500 ms
+
+        let bass_phase: f64 = 0.0
+        let sub_phase: f64 = 0.0
+        let lead_phase: f64 = 0.0
+        let lead_phase2: f64 = 0.0
+        let pad_p1: f64 = 0.0
+        let pad_p2: f64 = 0.0
+        let pad_p3: f64 = 0.0
+        let pad_p4: f64 = 0.0
+        let pad_p5: f64 = 0.0
+
+        // 2-pole cascaded LP filter state for bass & master bullet-time sweep
+        let bass_lp1: f64 = 0.0
+        let bass_lp2: f64 = 0.0
+        let hat_hp_prev: f64 = 0.0
+        let hat_prev_in: f64 = 0.0
+        let m_lp_l: f64 = 0.0
+        let m_lp_r: f64 = 0.0
+
+        // Dotted-8th stereo ping-pong delay (375 ms = 18000 samples @ 48 kHz)
+        let dlen: u64 = 18000
+        let d_l = Vec.filled<f64>(dlen, 0.0)
+        let d_r = Vec.filled<f64>(dlen, 0.0)
+        let d_idx: u64 = 0
+
+        let rng: u64 = 98765432101234567
+        let cur_lead_hz: f64 = 440.0
+        let last_step_idx: u64 = 999999
+        let lead_env_t: f64 = 10.0
+
+        for i in 0..TOTAL_SAMPLES {
+            let t = i.to_f64() * dt
+            rng = next_rng(rng)
+            let white = rng_bipolar(rng)
+
+            // Timeline section envelopes
+            // Intro:    0.00 - 2.90
+            // Gameplay: 2.90 - 15.90 (Bullet-Time Clutch Save dip: 9.20 - 10.95)
+            // Studio:   15.90 - 19.83
+            // Outro:    19.83 - 22.93
+            let intro_fade = smoothstep(0.0, 0.25, t)
+            let outro_fade = 1.0 - smoothstep(21.40, 22.70, t)
+            let master_env = intro_fade * outro_fade
+
+            let in_gameplay = smoothstep(2.78, 2.94, t) * (1.0 - smoothstep(15.75, 15.95, t))
+            let in_studio = smoothstep(15.80, 16.05, t) * (1.0 - smoothstep(19.65, 19.90, t))
+            let in_outro = smoothstep(19.75, 20.00, t)
+
+            // Bullet-time low-pass dive during Clutch Save (9.15s - 10.95s)
+            let bt_in = smoothstep(9.10, 9.45, t)
+            let bt_out = 1.0 - smoothstep(10.65, 11.00, t)
+            let bullet_amt = bt_in * bt_out
+
+            // Beat grid aligned so gameplay drop at 2.90s lands right on a downbeat!
+            // Shift grid by +0.10s so t=2.90s => grid_t=3.00s (exact beat 6 / bar start!)
+            let grid_t = t + 0.10
+            let step_idx = (grid_t / step_sec).to_u64()
+            let step_pos = grid_t - (step_idx.to_f64() * step_sec)
+            let step16 = step_idx % 16
+            let bar_idx = step_idx / 16
+            let bar4 = if t < 2.90 {
+                0
+            } else if t < 15.90 {
+                (bar_idx - 1) % 4
+            } else {
+                0 // resolve back to D minor for Studio & Outro
+            }
+
+            let beat_idx = (grid_t / beat_sec).to_u64()
+            let beat_pos = grid_t - (beat_idx.to_f64() * beat_sec)
+
+            // -----------------------------------------------------------------
+            // 1. MUTED MINIMAL KICK (120 BPM four-on-the-floor during gameplay,
+            //    soft pickup hit before drop, muted during bullet-time & outro)
+            // -----------------------------------------------------------------
+            let kick_active = if t >= 2.40 && t < 2.90 {
+                0.35 // single subtle pickup beat right before gameplay drop
+            } else if t >= 2.90 && t < 15.85 {
+                1.0 - (0.72 * bullet_amt)
+            } else if t >= 15.85 && t < 19.60 {
+                // Half-time subtle pulse on beat 0 & 2 in Cut Studio
+                if (beat_idx % 2) == 0 { 0.36 } else { 0.0 }
+            } else {
+                0.0
+            }
+
+            let kick: f64 = 0.0
+            let sidechain: f64 = 1.0
+            if kick_active > 0.01 && beat_pos < 0.24 {
+                let k_pitch = 44.0 + 96.0 * std.f64.exp(-beat_pos / 0.028)
+                let k_phase = TAU * (44.0 * beat_pos + 96.0 * 0.028 * (1.0 - std.f64.exp(-beat_pos / 0.028)))
+                let k_att = std.f64.clamp(beat_pos / 0.003, 0.0, 1.0)
+                let k_body = std.f64.sin(k_phase) * std.f64.exp(-beat_pos / 0.088)
+                let k_click = std.f64.sin(TAU * 420.0 * beat_pos) * std.f64.exp(-beat_pos / 0.009) * 0.12
+                kick = std.f64.tanh((k_body + k_click) * 1.35) * k_att * 0.44 * kick_active
+                // Gentle musical sidechain ducking on pad & bass
+                let duck = std.f64.exp(-beat_pos / 0.075) * 0.34 * kick_active
+                sidechain = 1.0 - duck
+            }
+
+            // Editorial transition sub-hits (Intro 0.08s, Cut Studio 15.90s, Outro 19.83s)
+            let hit: f64 = 0.0
+            if t >= 0.08 && t < 1.20 {
+                let dt_h = t - 0.08
+                let ph = TAU * (36.7 * dt_h + 75.0 * 0.09 * (1.0 - std.f64.exp(-dt_h / 0.09)))
+                hit += std.f64.sin(ph) * std.f64.exp(-dt_h / 0.42) * std.f64.clamp(dt_h / 0.006, 0.0, 1.0) * 0.30
+            }
+            if t >= 15.90 && t < 17.00 {
+                let dt_h = t - 15.90
+                let ph = TAU * (36.7 * dt_h + 62.0 * 0.09 * (1.0 - std.f64.exp(-dt_h / 0.09)))
+                hit += std.f64.sin(ph) * std.f64.exp(-dt_h / 0.38) * std.f64.clamp(dt_h / 0.006, 0.0, 1.0) * 0.24
+            }
+            if t >= 19.83 && t < 21.80 {
+                let dt_h = t - 19.83
+                let ph = TAU * (36.7 * dt_h + 72.0 * 0.10 * (1.0 - std.f64.exp(-dt_h / 0.10)))
+                hit += std.f64.sin(ph) * std.f64.exp(-dt_h / 0.65) * std.f64.clamp(dt_h / 0.006, 0.0, 1.0) * 0.28
+            }
+
+            // -----------------------------------------------------------------
+            // 2. CRISP 120 BPM DRIVING BASS ARP (warm saw + sub + 2-pole LP)
+            // -----------------------------------------------------------------
+            let arp_midi = bass_arp_note(bar4, step16)
+            let arp_hz = midi_to_hz(arp_midi)
+            bass_phase += TAU * arp_hz * dt
+            if bass_phase > TAU { bass_phase -= TAU }
+            sub_phase += TAU * (arp_hz * 0.5) * dt
+            if sub_phase > TAU { sub_phase -= TAU }
+
+            let step_att = std.f64.clamp(step_pos / 0.004, 0.0, 1.0)
+            let step_dec = std.f64.exp(-step_pos / 0.072)
+            let step_env = step_att * step_dec
+
+            // Bass level ramps smoothly from intro build -> full driving gameplay -> sleek studio -> fades out on end card
+            let bass_lvl = if t < 2.90 {
+                0.16 + 0.22 * smoothstep(0.35, 2.85, t)
+            } else if t < 15.90 {
+                0.38
+            } else if t < 19.83 {
+                0.24
+            } else {
+                0.24 * (1.0 - smoothstep(19.83, 20.55, t))
+            }
+
+            // Filter cutoff opens dramatically into gameplay, sweeps down during bullet-time
+            let base_cut = if t < 2.90 {
+                220.0 + 950.0 * smoothstep(0.40, 2.88, t)
+            } else if t < 15.90 {
+                1250.0 - 880.0 * bullet_amt
+            } else {
+                580.0
+            }
+            let env_cut = base_cut + (1750.0 * (1.0 - 0.70 * bullet_amt)) * std.f64.exp(-step_pos / 0.042)
+            let alpha_b = std.f64.clamp((TAU * env_cut * dt) / (1.0 + TAU * env_cut * dt), 0.005, 0.65)
+
+            let raw_bass = warm_saw(bass_phase) * 0.78 + std.f64.sin(sub_phase) * 0.42
+            bass_lp1 = bass_lp1 + alpha_b * (raw_bass - bass_lp1)
+            bass_lp2 = bass_lp2 + alpha_b * (bass_lp1 - bass_lp2)
+            let bass_sig = std.f64.tanh(bass_lp2 * 1.45) * step_env * bass_lvl * sidechain
+
+            // -----------------------------------------------------------------
+            // 3. TIGHT MINIMAL HI-HAT & RIM SHAKER (16th-note groove)
+            // -----------------------------------------------------------------
+            // 1-pole high-pass noise for silky metallic hat
+            let hp = 0.86 * (hat_hp_prev + white - hat_prev_in)
+            hat_prev_in = white
+            hat_hp_prev = hp
+
+            let hat_accent = if (step16 % 4) == 2 {
+                1.0 // crisp off-beat 8th hat
+            } else if (step16 % 2) == 1 {
+                0.38 // subtle 16th ghost hat
+            } else {
+                0.15
+            }
+            let hat_active = (in_gameplay * (1.0 - 0.80 * bullet_amt)) + (in_studio * 0.42)
+            let hat_decay = if (step16 % 4) == 2 { 0.032 } else { 0.016 }
+            let hat_sig = hp * std.f64.exp(-step_pos / hat_decay) * hat_accent * 0.095 * hat_active
+
+            // -----------------------------------------------------------------
+            // 4. SPARSE HIGH MINIMAL PLUCK + DOTTED-8TH PING-PONG DELAY
+            // -----------------------------------------------------------------
+            if step_idx != last_step_idx {
+                last_step_idx = step_idx
+                if t >= 4.85 && t < 19.30 {
+                    let ln = lead_pluck_note(bar4, step16)
+                    if ln > 0.0 {
+                        cur_lead_hz = midi_to_hz(ln)
+                        lead_env_t = 0.0
+                    }
+                }
+            }
+            lead_phase += TAU * cur_lead_hz * dt
+            if lead_phase > TAU { lead_phase -= TAU }
+            lead_phase2 += TAU * (cur_lead_hz * 1.003) * dt // subtle analog detune
+            if lead_phase2 > TAU { lead_phase2 -= TAU }
+
+            let pluck_sig: f64 = 0.0
+            if lead_env_t < 0.85 {
+                let p_att = std.f64.clamp(lead_env_t / 0.006, 0.0, 1.0)
+                let p_dec = std.f64.exp(-lead_env_t / 0.16)
+                let p_tone = std.f64.sin(lead_phase) * 0.65 + std.f64.sin(lead_phase2 * 2.0) * 0.25 + std.f64.sin(lead_phase * 3.0) * 0.10
+                pluck_sig = p_tone * p_att * p_dec * 0.105 * (1.0 - 0.35 * in_outro)
+            }
+            lead_env_t += dt
+
+            // Ping-pong dotted-8th delay read/write
+            let del_l = d_l[d_idx]
+            let del_r = d_r[d_idx]
+            d_l[d_idx] = pluck_sig * 0.85 + del_r * 0.44
+            d_r[d_idx] = del_l * 0.44
+            d_idx += 1
+            if d_idx >= dlen { d_idx = 0 }
+
+            // -----------------------------------------------------------------
+            // 5. WARM DARK OBSIDIAN PAD (D-minor add9: D2, A2, E3, F3, A3)
+            // -----------------------------------------------------------------
+            pad_p1 += TAU * 73.416 * dt   // D2
+            if pad_p1 > TAU { pad_p1 -= TAU }
+            pad_p2 += TAU * 110.00 * dt   // A2
+            if pad_p2 > TAU { pad_p2 -= TAU }
+            pad_p3 += TAU * 164.81 * dt   // E3 (add9 shimmer)
+            if pad_p3 > TAU { pad_p3 -= TAU }
+            pad_p4 += TAU * 174.61 * dt   // F3 (minor 3rd)
+            if pad_p4 > TAU { pad_p4 -= TAU }
+            pad_p5 += TAU * 220.45 * dt   // slightly detuned A3 for stereo width
+            if pad_p5 > TAU { pad_p5 -= TAU }
+
+            let pad_lvl = if t < 2.90 {
+                0.24
+            } else if t < 15.90 {
+                0.13 + 0.11 * bullet_amt
+            } else if t < 19.83 {
+                0.23
+            } else {
+                0.28 // warm cinematic resolve on End Card
+            }
+            let pad_l = (std.f64.sin(pad_p1) * 0.34 + std.f64.sin(pad_p2) * 0.28 + std.f64.sin(pad_p3) * 0.16 + std.f64.sin(pad_p4) * 0.14) * pad_lvl * sidechain
+            let pad_r = (std.f64.sin(pad_p1) * 0.34 + std.f64.sin(pad_p2) * 0.26 + std.f64.sin(pad_p5) * 0.18 + std.f64.sin(pad_p4) * 0.14) * pad_lvl * sidechain
+
+            // -----------------------------------------------------------------
+            // 6. STEREO SUM + BULLET-TIME MASTER FILTER + SOFT ANALOG LIMITER
+            // -----------------------------------------------------------------
+            let sum_l = kick + hit + bass_sig * 0.96 + hat_sig * 0.88 + pluck_sig * 0.90 + del_l * 0.52 + pad_l
+            let sum_r = kick + hit + bass_sig * 1.04 + hat_sig * 1.12 + pluck_sig * 1.10 + del_r * 0.52 + pad_r
+
+            // Smooth global low-pass dive during Bullet Time Clutch Save
+            let m_cut = 14000.0 - 12600.0 * bullet_amt
+            let m_a = std.f64.clamp((TAU * m_cut * dt) / (1.0 + TAU * m_cut * dt), 0.04, 0.95)
+            m_lp_l = m_lp_l + m_a * (sum_l - m_lp_l)
+            m_lp_r = m_lp_r + m_a * (sum_r - m_lp_r)
+
+            let out_l = std.f64.tanh(m_lp_l * 1.12) * 0.82 * master_env
+            let out_r = std.f64.tanh(m_lp_r * 1.12) * 0.82 * master_env
+
+            push_i16_le(mut wav, out_l)
+            push_i16_le(mut wav, out_r)
+        }
+
+        let final_bytes = std.bytes.Bytes.into_vec(move wav)
+        std.sys.Fs.write(out_path, final_bytes)?
+        0
+    }
+}

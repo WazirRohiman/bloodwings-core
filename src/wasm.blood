@@ -1,0 +1,435 @@
+namespace blood_lang
+
+// =============================================================================
+// Safe Zero-Unsafe WebAssembly C-ABI Exports (`wasm32-unknown-unknown --emit cdylib`)
+// Uses `std.hot` opaque handle storage so zero mutable globals and zero `std.Unsafe` exist!
+// =============================================================================
+
+@export("bl_fb_width")
+pub fn bl_fb_width() -> u32 {
+    FB_WIDTH.to_u32()
+}
+
+@export("bl_fb_height")
+pub fn bl_fb_height() -> u32 {
+    FB_HEIGHT.to_u32()
+}
+
+@export("bl_create")
+pub fn bl_create(seed: u64) -> u64 {
+    let state = init_state(seed)
+    match std.hot.try_box_new(move state) {
+        .Ok(handle) => handle
+        .Err(_) => 0
+    }
+}
+
+@export("bl_destroy")
+pub fn bl_destroy(handle: u64) -> u32 {
+    if handle == 0 { return 0 }
+    if std.hot.try_box_drop<GameState>(handle) { 1 } else { 0 }
+}
+
+@export("bl_reset")
+pub fn bl_reset(handle: u64, seed: u64) -> u32 {
+    if handle == 0 { return 0 }
+    let res = std.hot.try_with_box_mut<GameState, u32>(handle) { mut s =>
+        reset_run(mut s, seed)
+        1u32
+    }
+    res ?? 0u32
+}
+
+@export("bl_step")
+pub fn bl_step(handle: u64, dt_ms: f32, input_mask: u32, stress_count: u32) -> u32 {
+    if handle == 0 { return 0 }
+    let res = std.hot.try_with_box_mut<GameState, u32>(handle) { mut s =>
+        if s.mode is .Playing {
+            step_frame_fixed(mut s, input_mask, stress_count)
+        } else {
+            step_frame(mut s, dt_ms, input_mask, stress_count)
+        }
+        1u32
+    }
+    res ?? 0u32
+}
+
+@export("bl_step_fixed")
+pub fn bl_step_fixed(handle: u64, input_mask: u32, stress_count: u32) -> u32 {
+    if handle == 0 { return 0 }
+    let res = std.hot.try_with_box_mut<GameState, u32>(handle) { mut s =>
+        step_frame_fixed(mut s, input_mask, stress_count)
+        1u32
+    }
+    res ?? 0u32
+}
+
+@export("bl_replay_prepare")
+pub fn bl_replay_prepare(handle: u64) -> u32 {
+    if handle == 0 { return 0 }
+    let res = std.hot.try_with_box_mut<GameState, u32>(handle) { mut s =>
+        replay_prepare(mut s)
+    }
+    res ?? 0u32
+}
+
+@export("bl_replay_step")
+pub fn bl_replay_step(handle: u64, stress_count: u32) -> u32 {
+    if handle == 0 { return 0 }
+    let res = std.hot.try_with_box_mut<GameState, u32>(handle) { mut s =>
+        replay_step(mut s, stress_count)
+    }
+    res ?? 0u32
+}
+
+@export("bl_replay_cancel")
+pub fn bl_replay_cancel(handle: u64) -> u32 {
+    if handle == 0 { return 0 }
+    let res = std.hot.try_with_box_mut<GameState, u32>(handle) { mut s =>
+        replay_cancel(mut s)
+        1u32
+    }
+    res ?? 0u32
+}
+
+@export("bl_replay_set_window")
+pub fn bl_replay_set_window(
+    handle: u64,
+    start_tick: u32,
+    end_tick: u32,
+    focus_tick: u32,
+    focus_kind: u32
+) -> u32 {
+    if handle == 0 { return 0 }
+    let res = std.hot.try_with_box_mut<GameState, u32>(handle) { mut s =>
+        replay_set_window(mut s, start_tick, end_tick, focus_tick, (focus_kind & 0xFF).to_u8())
+    }
+    res ?? 0u32
+}
+
+@export("bl_replay_seek")
+pub fn bl_replay_seek(handle: u64, target_tick: u32) -> u32 {
+    if handle == 0 { return 0 }
+    let res = std.hot.try_with_box_mut<GameState, u32>(handle) { mut s =>
+        replay_seek(mut s, target_tick)
+    }
+    res ?? 0u32
+}
+
+@export("bl_replay_set_camera")
+pub fn bl_replay_set_camera(handle: u64, cam_mode: u32, yaw: f32, pitch: f32, zoom: f32) -> u32 {
+    if handle == 0 { return 0 }
+    let res = std.hot.try_with_box_mut<GameState, u32>(handle) { mut s =>
+        replay_set_camera(mut s, (cam_mode & 0xFF).to_u8(), yaw, pitch, zoom)
+    }
+    res ?? 0u32
+}
+
+@export("bl_replay_get_info")
+pub fn bl_replay_get_info(handle: u64, mut out_info: [u32]) -> u32 {
+    if handle == 0 { return 0 }
+    let .Some(s) = std.hot.try_box_take<GameState>(handle) else { return 0 }
+    let ok = replay_get_info(s, mut out_info)
+    let _ = std.hot.try_box_put(handle, move s)
+    ok
+}
+
+@export("bl_replay_get_highlights")
+pub fn bl_replay_get_highlights(handle: u64, mut out_hl: [u32]) -> u32 {
+    if handle == 0 { return 0 }
+    let .Some(s) = std.hot.try_box_take<GameState>(handle) else { return 0 }
+    let count = replay_get_highlights(s, mut out_hl)
+    let _ = std.hot.try_box_put(handle, move s)
+    count
+}
+
+@export("bl_export_tape")
+pub fn bl_export_tape(handle: u64, mut out_meta: [u32], mut out_bytes: [u8]) -> u32 {
+    if handle == 0 { return 0 }
+    let .Some(s) = std.hot.try_box_take<GameState>(handle) else { return 0 }
+    let n = export_tape(s, mut out_meta, mut out_bytes)
+    let _ = std.hot.try_box_put(handle, move s)
+    n
+}
+
+@export("bl_verify_tape")
+pub fn bl_verify_tape(
+    handle: u64,
+    seed_lo: u32,
+    seed_hi: u32,
+    tape: [u8],
+    tape_len: u32,
+    mut out_stats: [f32]
+) -> u32 {
+    if handle == 0 { return 0 }
+    let .Some(s) = std.hot.try_box_take<GameState>(handle) else { return 0 }
+    let seed: u64 = seed_lo.to_u64() | (seed_hi.to_u64() << 32)
+    let ok = verify_tape(mut s, seed, tape, tape_len, mut out_stats)
+    let _ = std.hot.try_box_put(handle, move s)
+    ok
+}
+
+@export("bl_replay_load_tape")
+pub fn bl_replay_load_tape(
+    handle: u64,
+    seed_lo: u32,
+    seed_hi: u32,
+    tape: [u8],
+    tape_len: u32
+) -> u32 {
+    if handle == 0 { return 0 }
+    let seed: u64 = seed_lo.to_u64() | (seed_hi.to_u64() << 32)
+    let res = std.hot.try_with_box_mut<GameState, u32>(handle) { mut s =>
+        replay_load_tape(mut s, seed, tape, tape_len)
+    }
+    res ?? 0u32
+}
+
+@export("bl_render")
+pub fn bl_render(handle: u64, mut fb: [u8]) -> u32 {
+    if handle == 0 || fb.len() < FB_BYTES { return 0 }
+    let .Some(s) = std.hot.try_box_take<GameState>(handle) else { return 0 }
+    render_frame(mut s, mut fb)
+    let _ = std.hot.try_box_put(handle, move s)
+    1u32
+}
+
+@export("bl_synth_audio")
+pub fn bl_synth_audio(handle: u64, sample_rate: f32, mut pcm: [f32]) -> u32 {
+    if handle == 0 || pcm.len() == 0 { return 0 }
+    let .Some(s) = std.hot.try_box_take<GameState>(handle) else { return 0 }
+    synth_audio_block(mut s, sample_rate, mut pcm)
+    let _ = std.hot.try_box_put(handle, move s)
+    1u32
+}
+
+/// Pure Blood `@derive(std.SoA)` stress benchmark callable directly from the web HUD
+/// so users can measure Blood WASM vs JavaScript GC head-to-head in real time!
+@export("bl_bench_stress")
+pub fn bl_bench_stress(handle: u64, count: u32, steps: u32) -> f32 {
+    if handle == 0 { return 0.0 }
+    let n_steps: u32 = if steps > 200 { 200 } else { steps }
+    let res = std.hot.try_with_box_mut<GameState, f32>(handle) { mut s =>
+        let acc: f32 = 0.0
+        for _ in 0..n_steps {
+            acc += step_stress_soa(mut s.stress_particles, count, 0.016667, 22.0)
+        }
+        acc
+    }
+    res ?? 0.0
+}
+
+/// Packs active 3D scene state directly from Blood WASM (`@derive(std.SoA)` + entities)
+/// into caller-provided pre-allocated buffers for zero-copy HiDPI WebGL2 GPU rendering.
+/// Zero heap allocations. Zero `std.Unsafe`.
+pub fn export_scene_buffers(
+    s: GameState,
+    mut header: [f32],
+    mut obs_buf: [f32],
+    mut mk_buf: [f32],
+    mut part_buf: [f32],
+    mut stress_buf: [f32]
+) -> u32 {
+    if header.len() < 24 { return 0 }
+
+    let obs_count: u64 = 0
+    for i in 0..s.obstacles.len() {
+        let o = s.obstacles[i]
+        if !o.active || o.z < 0.8 { continue }
+        let base = obs_count * 10
+        if base + 9 >= obs_buf.len() { break }
+        obs_buf[base] = match o.kind {
+            .TopBeam => 0.0
+            .BottomBeam => 1.0
+            .LeftWall => 2.0
+            .RightWall => 3.0
+            .CenterPillar => 4.0
+            .RingGate => 5.0
+            .MovingPiston => 6.0
+        }
+        obs_buf[base + 1] = o.x
+        obs_buf[base + 2] = o.y
+        obs_buf[base + 3] = o.z
+        obs_buf[base + 4] = o.half_w
+        obs_buf[base + 5] = o.half_h
+        obs_buf[base + 6] = o.depth
+        obs_buf[base + 7] = if o.passed { 1.0 } else { 0.0 }
+        obs_buf[base + 8] = if o.grazed { 1.0 } else { 0.0 }
+        obs_buf[base + 9] = if o.hit { 1.0 } else { 0.0 }
+        obs_count += 1
+    }
+
+    let mk_count: u64 = 0
+    for i in 0..s.medkits.len() {
+        let m = s.medkits[i]
+        if !m.active || m.z < 0.8 { continue }
+        let base = mk_count * 6
+        if base + 5 >= mk_buf.len() { break }
+        mk_buf[base] = m.x
+        mk_buf[base + 1] = m.y + std.f32.sin(m.bob_phase) * 0.16
+        mk_buf[base + 2] = m.z
+        mk_buf[base + 3] = m.spin
+        mk_buf[base + 4] = m.bob_phase
+        mk_buf[base + 5] = if m.golden { 1.0 } else { 0.0 }
+        mk_count += 1
+    }
+
+    let pv = s.particles.view_of()
+    let p_count: u64 = 0
+    for i in 0..MAX_PARTICLES {
+        let life = pv.life[i]
+        if life <= 0.0 { continue }
+        let z = pv.z[i]
+        if z < 0.85 || z > SPAWN_Z { continue }
+        let base = p_count * 6
+        if base + 5 >= part_buf.len() { break }
+        part_buf[base] = pv.x[i]
+        part_buf[base + 1] = pv.y[i]
+        part_buf[base + 2] = z
+        part_buf[base + 3] = std.f32.clamp(life / std.f32.max(0.001, pv.max_life[i]), 0.0, 1.0)
+        part_buf[base + 4] = pv.size[i]
+        part_buf[base + 5] = pv.kind[i].to_f32()
+        p_count += 1
+    }
+
+    let sn: u64 = std.num.min(s.stress_active_count.to_u64(), MAX_STRESS_PARTICLES)
+    let st_count: u64 = 0
+    if sn > 0 {
+        let sv = s.stress_particles.view_of()
+        for i in 0..sn {
+            let z = sv.z[i]
+            if z < 1.2 || z > SPAWN_Z { continue }
+            let base = st_count * 4
+            if base + 3 >= stress_buf.len() { break }
+            stress_buf[base] = sv.x[i]
+            stress_buf[base + 1] = sv.y[i]
+            stress_buf[base + 2] = z
+            stress_buf[base + 3] = std.f32.clamp(1.0 - z / SPAWN_Z, 0.15, 1.0)
+            st_count += 1
+        }
+    }
+
+    let shake_x = if s.shake > 0.01 { std.f32.sin(s.sim_time * 62.0) * s.shake * 0.16 } else { 0.0 }
+    let shake_y = if s.shake > 0.01 { std.f32.cos(s.sim_time * 74.0) * s.shake * 0.12 } else { 0.0 }
+
+    let out_cam_x = if s.replay_active { s.cam_x + shake_x * 0.5 } else { s.bird.x * 0.48 + shake_x }
+    let out_cam_y = if s.replay_active { s.cam_y + shake_y * 0.5 } else { s.bird.y * 0.42 + 0.34 + shake_y }
+    let out_dilate: f32 = if s.bird.dilate_active || s.replay_slomo { 1.0 } else { 0.0 }
+
+    header[0] = out_cam_x
+    header[1] = out_cam_y
+    header[2] = if s.replay_active && s.replay_shot == 2 { s.fov_boost - 0.55 } else { s.fov_boost }
+    header[3] = s.sim_time
+    header[4] = s.tunnel_scroll
+    header[5] = s.bird.x
+    header[6] = s.bird.y
+    header[7] = s.bird.roll
+    header[8] = s.bird.pitch
+    header[9] = s.bird.wing_phase
+    header[10] = s.bird.flap_pulse
+    header[11] = s.bird.vitality
+    header[12] = if s.bird.is_bleeding { 1.0 } else { 0.0 }
+    header[13] = s.bird.phase_timer
+    header[14] = out_dilate
+    header[15] = s.bird.heal_flash
+    header[16] = s.bird.hurt_flash
+    header[17] = s.bird.vx
+    header[18] = s.bird.vy
+    header[19] = if s.bird.invuln_timer > 0.0 { 1.0 } else { 0.0 }
+    header[20] = obs_count.to_f32()
+    header[21] = mk_count.to_f32()
+    header[22] = p_count.to_f32()
+    header[23] = st_count.to_f32()
+
+    if header.len() >= 34 {
+        header[24] = if s.replay_active { s.cam_z } else { 0.0 }
+        header[25] = if s.replay_active { s.cam_tx } else { out_cam_x }
+        header[26] = if s.replay_active { s.cam_ty } else { out_cam_y }
+        header[27] = if s.replay_active { s.cam_tz } else { BIRD_Z + 8.0 }
+        header[28] = if s.replay_active { s.cam_roll } else { 0.0 }
+        header[29] = if s.replay_active { 1.0 } else { 0.0 }
+        header[30] = s.replay_shot.to_f32()
+        let focus_dist: i64 = s.replay_cursor.to_i64() - s.replay_focus_tick.to_i64()
+        let show_callout = s.replay_active && focus_dist >= -26 && focus_dist <= 36
+        header[31] = if show_callout { s.replay_focus_kind.to_f32() } else { 0.0 }
+        let span: f32 = if s.replay_end_tick > s.replay_start_tick {
+            (s.replay_end_tick - s.replay_start_tick).to_f32()
+        } else {
+            1.0
+        }
+        let rel: f32 = if s.replay_cursor >= s.replay_start_tick {
+            (s.replay_cursor - s.replay_start_tick).to_f32()
+        } else {
+            0.0
+        }
+        header[32] = if s.replay_active { std.f32.clamp(rel / span, 0.0, 1.0) } else { 0.0 }
+        header[33] = if s.replay_slomo { 1.0 } else { 0.0 }
+    }
+    1u32
+}
+
+@export("bl_export_scene")
+pub fn bl_export_scene(
+    handle: u64,
+    mut header: [f32],
+    mut obs_buf: [f32],
+    mut mk_buf: [f32],
+    mut part_buf: [f32],
+    mut stress_buf: [f32]
+) -> u32 {
+    if handle == 0 { return 0 }
+    let .Some(s) = std.hot.try_box_take<GameState>(handle) else { return 0 }
+    let ok = export_scene_buffers(s, mut header, mut obs_buf, mut mk_buf, mut part_buf, mut stress_buf)
+    let _ = std.hot.try_box_put(handle, move s)
+    ok
+}
+
+/// Writes 20 flat `f32` telemetry values into `out`:
+/// [0] mode (0=Title, 1=Playing, 2=GameOver)
+/// [1] death_reason (0=None, 1=BledOut, 2=ObstacleCrash)
+/// [2] score
+/// [3] best_score
+/// [4] distance
+/// [5] medkits_won
+/// [6] streak
+/// [7] borrows
+/// [8] vitality (0..100)
+/// [9] bleed_timer
+/// [10] bleed_max_timer
+/// [11] is_bleeding (0 or 1)
+/// [12] bleed_severity
+/// [13] phase_energy (0..100)
+/// [14] phase_timer
+/// [15] dilate_energy (0..100)
+/// [16] dilate_active (0 or 1)
+/// [17] speed
+/// [18] active_particles
+/// [19] last_frame_allocs (verified 0!)
+@export("bl_read_telemetry")
+pub fn bl_read_telemetry(handle: u64, mut out: [f32]) -> u32 {
+    if handle == 0 || out.len() < 20 { return 0 }
+    let res = std.hot.try_with_box<GameState, u32>(handle) { s =>
+        out[0] = match s.mode { .Title => 0.0, .Playing => 1.0, .GameOver => 2.0 }
+        out[1] = match s.death_reason { .None => 0.0, .BledOut => 1.0, .ObstacleCrash => 2.0 }
+        out[2] = s.score
+        out[3] = s.best_score
+        out[4] = s.distance
+        out[5] = s.medkits_won.to_f32()
+        out[6] = s.streak.to_f32()
+        out[7] = s.borrows.to_f32()
+        out[8] = s.bird.vitality
+        out[9] = s.bird.bleed_timer
+        out[10] = s.bird.bleed_max_timer
+        out[11] = if s.bird.is_bleeding { 1.0 } else { 0.0 }
+        out[12] = s.bird.bleed_severity
+        out[13] = s.bird.phase_energy
+        out[14] = s.bird.phase_timer
+        out[15] = s.bird.dilate_energy
+        out[16] = if s.bird.dilate_active { 1.0 } else { 0.0 }
+        out[17] = s.speed
+        out[18] = s.active_particles.to_f32()
+        out[19] = s.last_frame_allocs.to_f32()
+        1u32
+    }
+    res ?? 0u32
+}

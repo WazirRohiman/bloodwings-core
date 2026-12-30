@@ -1,0 +1,6 @@
+*.wasm
+*.wav
+.blood/
+target/
+blood-synth/blood_synth
+.DS_Store

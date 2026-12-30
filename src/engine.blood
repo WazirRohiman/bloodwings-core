@@ -1,0 +1,1672 @@
+namespace blood_lang
+
+const STAR_COUNT: u64 = 140
+
+pub fn init_state(seed: u64) -> GameState {
+    let obstacles: Vec<Obstacle> = Vec.filled(MAX_OBSTACLES, empty_obstacle())
+    let medkits: Vec<MedKit> = Vec.filled(MAX_MEDKITS, empty_medkit())
+    let voices: Vec<AudioVoice> = Vec.filled(MAX_AUDIO_VOICES, empty_voice())
+    let draw_order: Vec<DrawSlot> = Vec.filled(MAX_OBSTACLES + MAX_MEDKITS, DrawSlot {
+        z: 0.0
+        slot_kind: 0
+        index: 0
+    })
+    let tape_inputs: Vec<u8> = Vec.filled(MAX_TAPE_TICKS, 0u8)
+    let highlights: Vec<HighlightMark> = Vec.filled(MAX_HIGHLIGHTS, empty_highlight())
+
+    let particles: Particle.SoA = Particle.SoA.with_capacity(MAX_PARTICLES)
+    let rng: u64 = if seed == 0 { 0xB100_D1A9_2026_0026u64 } else { seed }
+
+    for i in 0..MAX_PARTICLES {
+        if i < STAR_COUNT {
+            let sx = rng_range(mut rng, -CORRIDOR_HALF_W * 1.55, CORRIDOR_HALF_W * 1.55)
+            let sy = rng_range(mut rng, -CORRIDOR_HALF_H * 1.1, CORRIDOR_HALF_H * 1.45)
+            let sz = rng_range(mut rng, 2.5, SPAWN_Z)
+            particles.push(Particle {
+                x: sx
+                y: sy
+                z: sz
+                vx: 0.0
+                vy: 0.0
+                vz: -1.0
+                life: 1.0
+                max_life: 1.0
+                size: rng_range(mut rng, 0.9, 1.8)
+                kind: PARTICLE_STAR
+            })
+        } else {
+            particles.push(Particle {
+                x: 0.0
+                y: 0.0
+                z: 0.0
+                vx: 0.0
+                vy: 0.0
+                vz: 0.0
+                life: 0.0
+                max_life: 1.0
+                size: 1.0
+                kind: PARTICLE_FLAME
+            })
+        }
+    }
+
+    let stress_particles: Particle.SoA = Particle.SoA.with_capacity(MAX_STRESS_PARTICLES)
+    for _ in 0..MAX_STRESS_PARTICLES {
+        let sx = rng_range(mut rng, -CORRIDOR_HALF_W, CORRIDOR_HALF_W)
+        let sy = rng_range(mut rng, -CORRIDOR_HALF_H, CORRIDOR_HALF_H)
+        let sz = rng_range(mut rng, 3.5, SPAWN_Z)
+        stress_particles.push(Particle {
+            x: sx
+            y: sy
+            z: sz
+            vx: rng_range(mut rng, -1.6, 1.6)
+            vy: rng_range(mut rng, -1.2, 1.2)
+            vz: rng_range(mut rng, -18.0, -7.0)
+            life: 1.0
+            max_life: 1.0
+            size: 1.1
+            kind: PARTICLE_EMBER
+        })
+    }
+
+    GameState {
+        mode: .Title
+        death_reason: .None
+        bird: default_bird()
+        obstacles
+        medkits
+        particles
+        stress_particles
+        draw_order
+        voices
+        tape_inputs
+        highlights
+        tape_seed: rng
+        tape_len: 0
+        run_tick: 0
+        hl_count: 0
+        replay_active: false
+        headless_verify: false
+        replay_start_tick: 0
+        replay_end_tick: 0
+        replay_cursor: 0
+        replay_focus_tick: 0
+        replay_focus_kind: HL_NONE
+        replay_shot: 0
+        replay_cam_mode: 0
+        replay_orbit_yaw: 0.0
+        replay_orbit_pitch: 0.0
+        replay_orbit_zoom: 1.0
+        replay_subtick: 0
+        replay_slomo: false
+        replay_cam_inited: false
+        cam_x: 0.0
+        cam_y: 0.42
+        cam_z: 0.0
+        cam_tx: 0.0
+        cam_ty: 0.2
+        cam_tz: BIRD_Z
+        cam_roll: 0.0
+        saved_score: 0.0
+        saved_distance: 0.0
+        saved_medkits: 0
+        saved_death_reason: .None
+        particle_cursor: STAR_COUNT
+        rng
+        vfx_rng: rng ^ 0x9E37_79B9_7F4A_7C15u64
+        sim_time: 0.0
+        tunnel_scroll: 0.0
+        speed: 11.0
+        distance: 0.0
+        score: 0.0
+        best_score: 0.0
+        medkits_won: 0
+        streak: 0
+        borrows: 0
+        spawn_accum: 0.0
+        medkit_accum: 0.0
+        wave_index: 0
+        shake: 0.0
+        fov_boost: 0.0
+        prev_input: 0
+        stress_active_count: 0
+        stress_checksum: 0.0
+        last_frame_allocs: 0
+        total_frames: 0
+        active_particles: STAR_COUNT.to_u32()
+    }
+}
+
+priv fn reset_sim_only(mut s: GameState, seed: u64) {
+    let clean_seed = if seed == 0 { 0xB100_D1A9_2026_0026u64 } else { seed }
+    s.rng = clean_seed
+    s.vfx_rng = clean_seed ^ 0x9E37_79B9_7F4A_7C15u64
+    s.mode = .Playing
+    s.death_reason = .None
+    s.bird = default_bird()
+    s.sim_time = 0.0
+    s.tunnel_scroll = 0.0
+    s.speed = 11.0
+    s.distance = 0.0
+    s.score = 0.0
+    s.medkits_won = 0
+    s.streak = 0
+    s.borrows = 0
+    s.spawn_accum = 0.0
+    s.medkit_accum = 0.0
+    s.wave_index = 0
+    s.shake = 0.0
+    s.fov_boost = 0.0
+    s.prev_input = 0
+    s.particle_cursor = STAR_COUNT
+
+    for i in 0..s.obstacles.len() {
+        s.obstacles[i] = empty_obstacle()
+    }
+    for i in 0..s.medkits.len() {
+        s.medkits[i] = empty_medkit()
+    }
+    for i in 0..s.voices.len() {
+        s.voices[i] = empty_voice()
+    }
+    if !s.headless_verify {
+        let pv = s.particles.view_of_mut()
+        for i in 0..STAR_COUNT {
+            pv.x[i] = rng_range(mut s.vfx_rng, -CORRIDOR_HALF_W * 1.55, CORRIDOR_HALF_W * 1.55)
+            pv.y[i] = rng_range(mut s.vfx_rng, -CORRIDOR_HALF_H * 1.1, CORRIDOR_HALF_H * 1.45)
+            pv.z[i] = rng_range(mut s.vfx_rng, 2.5, SPAWN_Z)
+            pv.vx[i] = 0.0
+            pv.vy[i] = 0.0
+            pv.vz[i] = -1.0
+            pv.life[i] = 1.0
+            pv.max_life[i] = 1.0
+            pv.size[i] = rng_range(mut s.vfx_rng, 0.9, 1.8)
+            pv.kind[i] = PARTICLE_STAR
+        }
+        for i in STAR_COUNT..MAX_PARTICLES {
+            pv.life[i] = 0.0
+        }
+    }
+
+    let start_mk_x = rng_range(mut s.rng, -1.55, 1.55)
+    let start_mk_y = rng_range(mut s.rng, -0.55, 0.65)
+    spawn_medkit(mut s, start_mk_x, start_mk_y, 38.0, false)
+    spawn_obstacle_wave(mut s, 50.0)
+    spawn_obstacle_wave(mut s, 76.0)
+    spawn_phoenix_flap_burst(mut s, 26)
+    trigger_sfx(mut s, SFX_FLAP, 210.0, 0.20, 0.24)
+}
+
+pub fn reset_run(mut s: GameState, seed: u64) {
+    let run_seed = if seed == 0 {
+        if s.rng == 0 { 0xB100_D1A9_2026_0026u64 } else { s.rng }
+    } else {
+        seed
+    }
+    s.tape_seed = run_seed
+    s.tape_len = 0
+    s.run_tick = 0
+    s.hl_count = 0
+    s.replay_active = false
+    s.headless_verify = false
+    s.replay_slomo = false
+    s.replay_cam_inited = false
+    for i in 0..s.highlights.len() {
+        s.highlights[i] = empty_highlight()
+    }
+    reset_sim_only(mut s, run_seed)
+}
+
+priv fn record_highlight(mut s: GameState, kind: u8, hype: f32) {
+    if s.replay_active { return }
+    let mark = HighlightMark {
+        tick: s.run_tick
+        kind
+        hype
+    }
+    let count = s.hl_count.to_u64()
+    if count < MAX_HIGHLIGHTS {
+        s.highlights[count] = mark
+        s.hl_count += 1
+        return
+    }
+    // Replace lowest-hype highlight if this moment is bigger
+    let worst_idx: u64 = 0
+    let worst_hype: f32 = s.highlights[0].hype
+    for i in 1..MAX_HIGHLIGHTS {
+        if s.highlights[i].hype < worst_hype {
+            worst_hype = s.highlights[i].hype
+            worst_idx = i
+        }
+    }
+    if hype >= worst_hype {
+        s.highlights[worst_idx] = mark
+    }
+}
+
+pub fn trigger_sfx(mut s: GameState, kind: u8, base_freq: f32, duration: f32, gain: f32) {
+    if s.headless_verify { return }
+    let slot: u64 = for i in 0..s.voices.len() {
+        if s.voices[i].kind == SFX_NONE {
+            break i
+        }
+    } else {
+        let pick: u64 = 0
+        let oldest: f32 = -1.0
+        for i in 0..s.voices.len() {
+            if s.voices[i].elapsed > oldest {
+                oldest = s.voices[i].elapsed
+                pick = i
+            }
+        }
+        pick
+    }
+    s.voices[slot] = AudioVoice {
+        kind
+        phase: 0.0
+        elapsed: 0.0
+        duration
+        base_freq
+        gain
+    }
+}
+
+/// O(1) ring-buffer particle emitter into Blood's `@derive(std.SoA)` pool (zero heap allocations!).
+@inline(always)
+priv fn spawn_particle(
+    mut s: GameState,
+    x: f32,
+    y: f32,
+    z: f32,
+    vx: f32,
+    vy: f32,
+    vz: f32,
+    life: f32,
+    size: f32,
+    kind: u8
+) {
+    let idx = s.particle_cursor
+    s.particle_cursor = if idx + 1 >= MAX_PARTICLES { STAR_COUNT } else { idx + 1 }
+    let pv = s.particles.view_of_mut()
+    pv.x[idx] = x
+    pv.y[idx] = y
+    pv.z[idx] = z
+    pv.vx[idx] = vx
+    pv.vy[idx] = vy
+    pv.vz[idx] = vz
+    pv.life[idx] = life
+    pv.max_life[idx] = life
+    pv.size[idx] = size
+    pv.kind[idx] = kind
+}
+
+/// Emits delicate, razor-crisp 3D Phoenix wing-edge embers, slender flame wisps,
+/// tail sparks, and (when bleeding) sputtering dark ash — zero blobby fireballs!
+priv fn emit_phoenix_trail(mut s: GameState, dt: f32) {
+    if s.headless_verify { return }
+    let bx = s.bird.x
+    let by = s.bird.y
+    let (sin_r, cos_r) = std.f32.sin_cos(s.bird.roll)
+    let amp = 0.24 + s.bird.flap_pulse * 0.22
+    let inner_flap = std.f32.sin(s.bird.wing_phase) * amp
+    let outer_flap = std.f32.sin(s.bird.wing_phase - 0.55) * (amp * 1.45)
+    let span_fold = 1.0 - std.f32.max(0.0, inner_flap) * 0.34
+
+    let phasing = s.bird.phase_timer > 0.0
+    let bleeding = s.bird.is_bleeding
+    let wisp_kind: u8 = if phasing { PARTICLE_PLASMA } else { PARTICLE_FLAME }
+    let rate: f32 = if phasing { 115.0 } else if bleeding { 36.0 } else { 78.0 }
+
+    s.bird.flame_accum += dt * rate
+    while s.bird.flame_accum >= 1.0 {
+        s.bird.flame_accum -= 1.0
+
+        // Spread emission gently along the trailing primary feathers (not clumped at one tip!)
+        let span_t = rng_range(mut s.vfx_rng, 0.58, 1.18) * span_fold
+        let flap_y = std.f32.lerp(inner_flap, outer_flap, std.f32.clamp((span_t - 0.55) / 0.65, 0.0, 1.0))
+        let tip_y = -0.04 + flap_y
+        let side: f32 = if (rng_next_u64(mut s.vfx_rng) % 2) == 0 { -1.0 } else { 1.0 }
+        let wx = bx + (side * span_t * cos_r - tip_y * sin_r)
+        let wy = by + (side * span_t * sin_r + tip_y * cos_r)
+
+        let slip_z = -s.speed * 0.72
+
+        // Fine glowing ember spark peeling off trailing feathers
+        let spark_kind: u8 = if phasing { PARTICLE_PLASMA } else if bleeding && (rng_next_u64(mut s.vfx_rng) % 2) == 0 { PARTICLE_ASH } else { PARTICLE_EMBER }
+        spawn_particle(
+            mut s,
+            wx + rng_range(mut s.vfx_rng, -0.03, 0.03),
+            wy + rng_range(mut s.vfx_rng, -0.03, 0.03),
+            BIRD_Z - 0.22,
+            s.bird.vx * 0.14 + side * rng_range(mut s.vfx_rng, 0.12, 0.48),
+            s.bird.vy * 0.10 + rng_range(mut s.vfx_rng, 0.08, 0.42),
+            slip_z + rng_range(mut s.vfx_rng, -1.6, 0.4),
+            rng_range(mut s.vfx_rng, 0.34, 0.68),
+            rng_range(mut s.vfx_rng, 0.65, 1.25),
+            spark_kind
+        )
+
+        // Subtle warm flame wisp trailing from tail streamers (1 every 2 ticks)
+        if !bleeding && (rng_next_u64(mut s.vfx_rng) % 2) == 0 {
+            let tail_wave = std.f32.sin(s.sim_time * 9.0) * 0.14
+            spawn_particle(
+                mut s,
+                bx + tail_wave + rng_range(mut s.vfx_rng, -0.24, 0.24),
+                by - 0.14 + rng_range(mut s.vfx_rng, -0.06, 0.06),
+                BIRD_Z - 0.78,
+                s.bird.vx * 0.10 + rng_range(mut s.vfx_rng, -0.35, 0.35),
+                rng_range(mut s.vfx_rng, 0.05, 0.45),
+                slip_z * 1.12 + rng_range(mut s.vfx_rng, -1.8, 0.5),
+                rng_range(mut s.vfx_rng, 0.22, 0.44),
+                rng_range(mut s.vfx_rng, 0.85, 1.55),
+                wisp_kind
+            )
+        }
+    }
+}
+
+/// Crisp, sparkling phoenix ember burst when pressing Spacebar Wing-Flap!
+priv fn spawn_phoenix_flap_burst(mut s: GameState, count: u64) {
+    if s.headless_verify { return }
+    let bx = s.bird.x
+    let by = s.bird.y
+    let (sin_r, cos_r) = std.f32.sin_cos(s.bird.roll)
+    let kind: u8 = if s.bird.phase_timer > 0.0 { PARTICLE_PLASMA } else { PARTICLE_FLAME }
+
+    for i in 0..count {
+        let side: f32 = if (i % 2) == 0 { -1.0 } else { 1.0 }
+        let span = rng_range(mut s.vfx_rng, 0.22, 1.15) * side
+        let px = bx + span * cos_r
+        let py = by + span * sin_r - 0.06
+        spawn_particle(
+            mut s,
+            px,
+            py,
+            BIRD_Z - 0.24,
+            side * rng_range(mut s.vfx_rng, 0.45, 1.85) + s.bird.vx * 0.15,
+            rng_range(mut s.vfx_rng, -1.2, 0.45),
+            -s.speed * rng_range(mut s.vfx_rng, 0.65, 1.15),
+            rng_range(mut s.vfx_rng, 0.28, 0.62),
+            rng_range(mut s.vfx_rng, 0.75, 1.45),
+            if (i % 3) != 0 { PARTICLE_EMBER } else { kind }
+        )
+    }
+}
+
+priv fn spawn_blood_burst(mut s: GameState, x: f32, y: f32, z: f32, count: u64, spread: f32) {
+    if s.headless_verify { return }
+    for _ in 0..count {
+        let vx = rng_range(mut s.vfx_rng, -spread, spread)
+        let vy = rng_range(mut s.vfx_rng, -spread * 0.65, spread * 0.45)
+        let vz = rng_range(mut s.vfx_rng, -s.speed * 0.65, -s.speed * 0.20)
+        let life = rng_range(mut s.vfx_rng, 0.45, 0.98)
+        let sz = rng_range(mut s.vfx_rng, 2.0, 3.8)
+        spawn_particle(mut s, x, y, z, vx, vy, vz, life, sz, PARTICLE_BLOOD)
+    }
+}
+
+priv fn spawn_heal_burst(mut s: GameState, x: f32, y: f32, z: f32, count: u64) {
+    if s.headless_verify { return }
+    for i in 0..count {
+        let ang = rng_range(mut s.vfx_rng, 0.0, std.f32.TAU)
+        let spd = rng_range(mut s.vfx_rng, 1.4, 4.2)
+        let vx = std.f32.cos(ang) * spd
+        let vy = std.f32.sin(ang) * spd
+        let vz = rng_range(mut s.vfx_rng, -3.5, 2.0)
+        let life = rng_range(mut s.vfx_rng, 0.38, 0.78)
+        let k: u8 = if (i % 3) == 0 { PARTICLE_EMBER } else { PARTICLE_HEAL }
+        spawn_particle(mut s, x, y, z, vx, vy, vz, life, rng_range(mut s.vfx_rng, 1.8, 3.4), k)
+    }
+}
+
+priv fn spawn_borrow_burst(mut s: GameState, x: f32, y: f32, z: f32) {
+    if s.headless_verify { return }
+    for _ in 0..18u64 {
+        let vx = rng_range(mut s.vfx_rng, -2.6, 2.6)
+        let vy = rng_range(mut s.vfx_rng, -2.0, 2.2)
+        let vz = rng_range(mut s.vfx_rng, -8.5, -2.5)
+        spawn_particle(mut s, x, y, z, vx, vy, vz, 0.46, 2.4, PARTICLE_BORROW)
+    }
+}
+
+priv fn alloc_obstacle_slot(s: GameState) -> Option<u64> {
+    for i in 0..s.obstacles.len() {
+        if !s.obstacles[i].active {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn spawn_medkit(mut s: GameState, x: f32, y: f32, z: f32, golden: bool) {
+    for i in 0..s.medkits.len() {
+        if !s.medkits[i].active {
+            s.medkits[i] = MedKit {
+                active: true
+                x: std.f32.clamp(x, -CORRIDOR_HALF_W + 1.0, CORRIDOR_HALF_W - 1.0)
+                y: std.f32.clamp(y, -CORRIDOR_HALF_H + 0.75, CORRIDOR_HALF_H - 0.75)
+                z
+                spin: rng_range(mut s.rng, 0.0, std.f32.TAU)
+                bob_phase: rng_range(mut s.rng, 0.0, std.f32.TAU)
+                golden
+            }
+            return
+        }
+    }
+}
+
+priv fn spawn_obstacle_wave(mut s: GameState, z: f32) {
+    s.wave_index += 1
+    let roll: u64 = rng_next_u64(mut s.rng) % 7
+
+    if roll == 0 {
+        if alloc_obstacle_slot(s) is .Some(idx) {
+            let h = rng_range(mut s.rng, 0.95, 1.35)
+            let cy = CORRIDOR_HALF_H - h
+            s.obstacles[idx] = Obstacle {
+                active: true
+                kind: .TopBeam
+                x: 0.0
+                y: cy
+                z
+                half_w: CORRIDOR_HALF_W
+                half_h: h
+                depth: 1.8
+                base_x: 0.0
+                base_y: cy
+                move_axis: 0
+                move_amp: 0.0
+                move_speed: 0.0
+                move_phase: 0.0
+                passed: false
+                grazed: false
+                hit: false
+            }
+        }
+    } else if roll == 1 {
+        if alloc_obstacle_slot(s) is .Some(idx) {
+            let h = rng_range(mut s.rng, 0.92, 1.32)
+            let cy = -CORRIDOR_HALF_H + h
+            s.obstacles[idx] = Obstacle {
+                active: true
+                kind: .BottomBeam
+                x: 0.0
+                y: cy
+                z
+                half_w: CORRIDOR_HALF_W
+                half_h: h
+                depth: 1.8
+                base_x: 0.0
+                base_y: cy
+                move_axis: 0
+                move_amp: 0.0
+                move_speed: 0.0
+                move_phase: 0.0
+                passed: false
+                grazed: false
+                hit: false
+            }
+        }
+    } else if roll == 2 {
+        if alloc_obstacle_slot(s) is .Some(idx) {
+            let w = rng_range(mut s.rng, 1.65, 2.35)
+            let cx = -CORRIDOR_HALF_W + w
+            s.obstacles[idx] = Obstacle {
+                active: true
+                kind: .LeftWall
+                x: cx
+                y: 0.0
+                z
+                half_w: w
+                half_h: CORRIDOR_HALF_H
+                depth: 1.9
+                base_x: cx
+                base_y: 0.0
+                move_axis: 0
+                move_amp: 0.0
+                move_speed: 0.0
+                move_phase: 0.0
+                passed: false
+                grazed: false
+                hit: false
+            }
+        }
+    } else if roll == 3 {
+        if alloc_obstacle_slot(s) is .Some(idx) {
+            let w = rng_range(mut s.rng, 1.65, 2.35)
+            let cx = CORRIDOR_HALF_W - w
+            s.obstacles[idx] = Obstacle {
+                active: true
+                kind: .RightWall
+                x: cx
+                y: 0.0
+                z
+                half_w: w
+                half_h: CORRIDOR_HALF_H
+                depth: 1.9
+                base_x: cx
+                base_y: 0.0
+                move_axis: 0
+                move_amp: 0.0
+                move_speed: 0.0
+                move_phase: 0.0
+                passed: false
+                grazed: false
+                hit: false
+            }
+        }
+    } else if roll == 4 {
+        if alloc_obstacle_slot(s) is .Some(idx) {
+            let cx = rng_range(mut s.rng, -1.35, 1.35)
+            let cy = rng_range(mut s.rng, -0.75, 0.75)
+            s.obstacles[idx] = Obstacle {
+                active: true
+                kind: .CenterPillar
+                x: cx
+                y: cy
+                z
+                half_w: rng_range(mut s.rng, 1.10, 1.55)
+                half_h: rng_range(mut s.rng, 0.80, 1.12)
+                depth: 2.1
+                base_x: cx
+                base_y: cy
+                move_axis: 0
+                move_amp: 0.0
+                move_speed: 0.0
+                move_phase: 0.0
+                passed: false
+                grazed: false
+                hit: false
+            }
+        }
+    } else if roll == 5 {
+        if alloc_obstacle_slot(s) is .Some(idx) {
+            let win_w = rng_range(mut s.rng, 1.48, 1.78)
+            let win_h = rng_range(mut s.rng, 1.08, 1.28)
+            let wx = rng_range(mut s.rng, -1.75, 1.75)
+            let wy = rng_range(mut s.rng, -0.85, 0.85)
+            s.obstacles[idx] = Obstacle {
+                active: true
+                kind: .RingGate
+                x: wx
+                y: wy
+                z
+                half_w: win_w
+                half_h: win_h
+                depth: 1.75
+                base_x: wx
+                base_y: wy
+                move_axis: 0
+                move_amp: 0.0
+                move_speed: 0.0
+                move_phase: 0.0
+                passed: false
+                grazed: false
+                hit: false
+            }
+            if (rng_next_u64(mut s.rng) % 2) == 0 {
+                spawn_medkit(mut s, wx, wy, z + 1.0, true)
+            }
+        }
+    } else {
+        if alloc_obstacle_slot(s) is .Some(idx) {
+            let horiz = (rng_next_u64(mut s.rng) % 2) == 0
+            let phase = rng_range(mut s.rng, 0.0, std.f32.TAU)
+            if horiz {
+                let by = rng_range(mut s.rng, -0.9, 0.9)
+                s.obstacles[idx] = Obstacle {
+                    active: true
+                    kind: .MovingPiston
+                    x: 0.0
+                    y: by
+                    z
+                    half_w: 1.28
+                    half_h: 0.68
+                    depth: 1.7
+                    base_x: 0.0
+                    base_y: by
+                    move_axis: 1
+                    move_amp: 2.05
+                    move_speed: rng_range(mut s.rng, 1.15, 1.65)
+                    move_phase: phase
+                    passed: false
+                    grazed: false
+                    hit: false
+                }
+            } else {
+                let bx = rng_range(mut s.rng, -1.9, 1.9)
+                s.obstacles[idx] = Obstacle {
+                    active: true
+                    kind: .MovingPiston
+                    x: bx
+                    y: 0.0
+                    z
+                    half_w: 1.35
+                    half_h: 0.65
+                    depth: 1.7
+                    base_x: bx
+                    base_y: 0.0
+                    move_axis: 2
+                    move_amp: 1.45
+                    move_speed: rng_range(mut s.rng, 1.2, 1.7)
+                    move_phase: phase
+                    passed: false
+                    grazed: false
+                    hit: false
+                }
+            }
+        }
+    }
+}
+
+pub fn step_world(mut s: GameState, raw_dt: f32, input_mask: u32, stress_count: u32)
+    needs { FlightClock }
+{
+    let clamped_dt = std.f32.clamp(raw_dt, 0.001, 0.05)
+    let scale = FlightClock.time_scale()
+    let dt = clamped_dt * scale
+
+    s.sim_time += dt
+    s.total_frames += 1
+
+    let clamped_stress: u32 = if stress_count > MAX_STRESS_PARTICLES.to_u32() {
+        MAX_STRESS_PARTICLES.to_u32()
+    } else {
+        stress_count
+    }
+    s.stress_active_count = clamped_stress
+    if clamped_stress > 0 {
+        s.stress_checksum = step_stress_soa(mut s.stress_particles, clamped_stress, dt, s.speed)
+    }
+
+    // Scenic sunset title soar with live Phoenix wingtip flames!
+    if s.mode is .Title {
+        s.tunnel_scroll += dt * 9.5
+        s.bird.wing_phase += dt * 7.8
+        s.bird.x = std.f32.sin(s.sim_time * 0.85) * 0.95
+        s.bird.y = std.f32.sin(s.sim_time * 1.45) * 0.38 + 0.15
+        s.bird.roll = -std.f32.cos(s.sim_time * 0.85) * 0.24
+        s.bird.pitch = std.f32.cos(s.sim_time * 1.45) * 0.12
+        emit_phoenix_trail(mut s, dt)
+        update_particles(mut s, dt, 9.5)
+        s.prev_input = input_mask
+        return
+    }
+
+    if s.mode is .GameOver {
+        s.shake = std.f32.max(0.0, s.shake - clamped_dt * 2.4)
+        s.bird.hurt_flash = std.f32.max(0.0, s.bird.hurt_flash - clamped_dt * 1.5)
+        s.bird.wing_phase += dt * 2.0
+        update_particles(mut s, clamped_dt * 0.35, 2.5)
+        s.prev_input = input_mask
+        return
+    }
+
+    // === PLAYING MODE ===
+    let just_pressed = input_mask & (~s.prev_input)
+    s.prev_input = input_mask
+
+    let base_speed = std.f32.min(22.0, 11.0 + s.distance * 0.0085)
+    let dash_mult: f32 = if s.bird.phase_timer > 0.0 { 1.45 } else { 1.0 }
+    s.speed = base_speed * dash_mult
+
+    let dist_delta = s.speed * dt * 0.72
+    s.distance += dist_delta
+    let mult = 1.0 + (s.streak.to_f32() * 0.35)
+    s.score += dist_delta * 10.0 * mult
+    if s.score > s.best_score {
+        s.best_score = s.score
+    }
+    s.tunnel_scroll += s.speed * dt
+
+    s.shake = std.f32.max(0.0, s.shake - clamped_dt * 2.8)
+    s.bird.heal_flash = std.f32.max(0.0, s.bird.heal_flash - clamped_dt * 2.4)
+    s.bird.hurt_flash = std.f32.max(0.0, s.bird.hurt_flash - clamped_dt * 2.4)
+    s.bird.borrow_flash = std.f32.max(0.0, s.bird.borrow_flash - clamped_dt * 2.8)
+    s.bird.flap_pulse = std.f32.max(0.0, s.bird.flap_pulse - clamped_dt * 3.8)
+    s.bird.invuln_timer = std.f32.max(0.0, s.bird.invuln_timer - clamped_dt)
+
+    if (just_pressed & INPUT_PHASE) != 0 && s.bird.phase_energy >= 35.0 && s.bird.phase_timer <= 0.0 {
+        s.bird.phase_energy -= 35.0
+        s.bird.phase_timer = 0.80
+        s.fov_boost = 1.0
+        spawn_phoenix_flap_burst(mut s, 32)
+        trigger_sfx(mut s, SFX_PHASE, 320.0, 0.35, 0.32)
+    }
+    if s.bird.phase_timer > 0.0 {
+        s.bird.phase_timer = std.f32.max(0.0, s.bird.phase_timer - clamped_dt)
+    } else {
+        s.bird.phase_energy = std.f32.min(100.0, s.bird.phase_energy + dt * 5.0)
+    }
+    s.fov_boost = std.f32.max(0.0, s.fov_boost - clamped_dt * 2.2)
+
+    if FlightClock.dilation_active() {
+        s.bird.dilate_active = true
+        s.bird.dilate_energy = std.f32.max(0.0, s.bird.dilate_energy - clamped_dt * 34.0)
+    } else {
+        s.bird.dilate_active = false
+        s.bird.dilate_energy = std.f32.min(100.0, s.bird.dilate_energy + clamped_dt * 15.0)
+    }
+
+    // === 3D PHOENIX FLIGHT CONTROLS ===
+    let ax: f32 = 0.0
+    let ay: f32 = 0.0
+    if (input_mask & INPUT_LEFT) != 0 { ax -= 21.0 }
+    if (input_mask & INPUT_RIGHT) != 0 { ax += 21.0 }
+    if (input_mask & INPUT_UP) != 0 { ay += 17.5 }
+    if (input_mask & INPUT_DOWN) != 0 { ay -= 17.5 }
+
+    let gravity: f32 = -1.75
+    ay += gravity
+
+    if (just_pressed & INPUT_FLAP) != 0 {
+        s.bird.vy = std.f32.max(s.bird.vy + 2.5, 3.1)
+        s.bird.flap_pulse = 1.0
+        s.bird.wing_phase = 0.25
+        spawn_phoenix_flap_burst(mut s, 26)
+        trigger_sfx(mut s, SFX_FLAP, 185.0, 0.17, 0.22)
+    }
+
+    s.bird.vx += ax * dt
+    s.bird.vy += ay * dt
+
+    let damp = std.f32.max(0.0, 1.0 - 5.6 * dt)
+    s.bird.vx *= damp
+    s.bird.vy *= damp
+    s.bird.vx = std.f32.clamp(s.bird.vx, -6.2, 6.2)
+    s.bird.vy = std.f32.clamp(s.bird.vy, -4.8, 5.0)
+
+    s.bird.x += s.bird.vx * dt
+    s.bird.y += s.bird.vy * dt
+
+    let max_x = CORRIDOR_HALF_W - 0.55
+    let max_y = CORRIDOR_HALF_H - 0.42
+    if s.bird.x < -max_x {
+        s.bird.x = -max_x
+        s.bird.vx = std.f32.max(0.0, s.bird.vx)
+    } else if s.bird.x > max_x {
+        s.bird.x = max_x
+        s.bird.vx = std.f32.min(0.0, s.bird.vx)
+    }
+    if s.bird.y < -max_y {
+        s.bird.y = -max_y
+        s.bird.vy = std.f32.max(0.0, s.bird.vy)
+    } else if s.bird.y > max_y {
+        s.bird.y = max_y
+        s.bird.vy = std.f32.min(0.0, s.bird.vy)
+    }
+
+    let target_roll = std.f32.clamp(-s.bird.vx * 0.115, -0.56, 0.56)
+    let target_pitch = std.f32.clamp(s.bird.vy * 0.11, -0.42, 0.42)
+    s.bird.roll = std.f32.lerp(s.bird.roll, target_roll, std.f32.min(1.0, dt * 9.5))
+    s.bird.pitch = std.f32.lerp(s.bird.pitch, target_pitch, std.f32.min(1.0, dt * 9.5))
+    let flap_freq = 8.4 + s.bird.flap_pulse * 12.0 + (if s.bird.is_bleeding { 2.8 } else { 0.0 })
+    s.bird.wing_phase += dt * flap_freq
+
+    // Continuous 3D Phoenix flame & wingtip ember stream!
+    emit_phoenix_trail(mut s, dt)
+
+    // === VITALITY & BLEEDING SYSTEM ===
+    if !s.bird.is_bleeding {
+        s.bird.bleed_timer -= dt
+        if s.bird.bleed_timer <= 0.0 {
+            s.bird.bleed_timer = 0.0
+            s.bird.is_bleeding = true
+            s.bird.bleed_severity = 1.0
+            s.bird.hurt_flash = 0.45
+            trigger_sfx(mut s, SFX_HEARTBEAT, 70.0, 0.34, 0.34)
+        }
+    } else {
+        s.bird.bleed_severity = std.f32.min(2.4, s.bird.bleed_severity + dt * 0.12)
+        let drain_per_sec = 4.6 + s.bird.bleed_severity * 3.1
+        s.bird.vitality -= drain_per_sec * dt
+
+        if !s.headless_verify {
+            s.bird.bleed_drip_accum += dt * (15.0 + s.bird.bleed_severity * 10.0)
+            while s.bird.bleed_drip_accum >= 1.0 {
+                s.bird.bleed_drip_accum -= 1.0
+                let wing_side: f32 = if (rng_next_u64(mut s.vfx_rng) % 2) == 0 { -0.42 } else { 0.42 }
+                let bx = s.bird.x + wing_side + rng_range(mut s.vfx_rng, -0.14, 0.14)
+                let by = s.bird.y - 0.08 + rng_range(mut s.vfx_rng, -0.06, 0.06)
+                spawn_particle(
+                    mut s,
+                    bx,
+                    by,
+                    BIRD_Z - 0.16,
+                    s.bird.vx * 0.18 + rng_range(mut s.vfx_rng, -0.45, 0.45),
+                    -1.35 + rng_range(mut s.vfx_rng, -0.45, 0.15),
+                    -s.speed * 0.45,
+                    rng_range(mut s.vfx_rng, 0.48, 0.95),
+                    rng_range(mut s.vfx_rng, 2.0, 3.6),
+                    PARTICLE_BLOOD
+                )
+            }
+        }
+
+        s.bird.heartbeat_accum += clamped_dt
+        let beat_interval = std.f32.max(0.48, 0.98 - (100.0 - s.bird.vitality) * 0.0045)
+        if s.bird.heartbeat_accum >= beat_interval {
+            s.bird.heartbeat_accum = 0.0
+            trigger_sfx(mut s, SFX_HEARTBEAT, 64.0, 0.30, 0.30)
+        }
+
+        if s.bird.vitality <= 0.0 {
+            s.bird.vitality = 0.0
+            end_run(mut s, .BledOut)
+            return
+        }
+    }
+
+    // === SPAWN OBSTACLES & MED KITS ===
+    let wave_spacing = std.f32.max(18.5, 26.5 - s.distance * 0.0065)
+    s.spawn_accum += s.speed * dt
+    if s.spawn_accum >= wave_spacing {
+        s.spawn_accum -= wave_spacing
+        spawn_obstacle_wave(mut s, SPAWN_Z)
+    }
+
+    let medkit_spacing: f32 = if s.bird.is_bleeding { 28.0 } else { 36.0 }
+    s.medkit_accum += s.speed * dt
+    if s.medkit_accum >= medkit_spacing {
+        s.medkit_accum -= medkit_spacing
+        let mx = rng_range(mut s.rng, -CORRIDOR_HALF_W + 1.25, CORRIDOR_HALF_W - 1.25)
+        let my = rng_range(mut s.rng, -CORRIDOR_HALF_H + 0.85, CORRIDOR_HALF_H - 0.85)
+        let is_rare_medkit = (rng_next_u64(mut s.rng) % 5) == 0
+        spawn_medkit(mut s, mx, my, SPAWN_Z + 5.0, is_rare_medkit)
+    }
+
+    // === UPDATE MED KITS ===
+    for i in 0..s.medkits.len() {
+        if !s.medkits[i].active { continue }
+        s.medkits[i].z -= s.speed * dt
+        s.medkits[i].spin += dt * 2.2
+        s.medkits[i].bob_phase += dt * 2.8
+
+        let bob_y = s.medkits[i].y + std.f32.sin(s.medkits[i].bob_phase) * 0.16
+        let dz = std.f32.abs(s.medkits[i].z - BIRD_Z)
+        if dz < 1.25 {
+            let dx = s.medkits[i].x - s.bird.x
+            let dy = bob_y - s.bird.y
+            let dist_sq = dx * dx + dy * dy
+            if dist_sq < 0.92 {
+                let golden = s.medkits[i].golden
+                let mx = s.medkits[i].x
+                s.medkits[i].active = false
+                collect_medkit(mut s, mx, bob_y, golden)
+                continue
+            }
+        }
+
+        if s.medkits[i].z < DESPAWN_Z {
+            s.medkits[i].active = false
+        }
+    }
+
+    // === UPDATE OBSTACLES & 3D COLLISION ===
+    let bird_rx: f32 = 0.28
+    let bird_ry: f32 = 0.19
+    for i in 0..s.obstacles.len() {
+        if !s.obstacles[i].active { continue }
+        s.obstacles[i].z -= s.speed * dt
+
+        if s.obstacles[i].move_axis == 1 {
+            s.obstacles[i].x = s.obstacles[i].base_x + std.f32.sin(s.sim_time * s.obstacles[i].move_speed + s.obstacles[i].move_phase) * s.obstacles[i].move_amp
+        } else if s.obstacles[i].move_axis == 2 {
+            s.obstacles[i].y = s.obstacles[i].base_y + std.f32.sin(s.sim_time * s.obstacles[i].move_speed + s.obstacles[i].move_phase) * s.obstacles[i].move_amp
+        }
+
+        let obs = s.obstacles[i]
+        let dz = std.f32.abs(obs.z - BIRD_Z)
+
+        if !obs.hit && dz < (obs.depth * 0.5 + 0.24) {
+            let hit_result = check_obstacle_hit(obs, s.bird.x, s.bird.y, bird_rx, bird_ry)
+            if hit_result == 2 {
+                if s.bird.phase_timer > 0.0 {
+                    s.obstacles[i].hit = true
+                    s.score += 180.0
+                    s.bird.borrow_flash = 0.85
+                    spawn_borrow_burst(mut s, s.bird.x, s.bird.y, BIRD_Z + 0.5)
+                    trigger_sfx(mut s, SFX_BORROW, 660.0, 0.22, 0.26)
+                    record_highlight(mut s, HL_PHASE_SMASH, 108.0 + s.speed * 0.5)
+                } else if s.bird.invuln_timer <= 0.0 {
+                    s.obstacles[i].hit = true
+                    if s.bird.vitality <= 42.0 {
+                        s.bird.vitality = 0.0
+                        spawn_blood_burst(mut s, s.bird.x, s.bird.y, BIRD_Z, 48, 4.4)
+                        end_run(mut s, .ObstacleCrash)
+                        return
+                    } else {
+                        s.bird.vitality -= 40.0
+                        s.bird.is_bleeding = true
+                        s.bird.bleed_timer = 0.0
+                        s.bird.bleed_severity = std.f32.max(s.bird.bleed_severity + 0.65, 1.25)
+                        s.bird.hurt_flash = 0.95
+                        s.bird.invuln_timer = 0.75
+                        s.streak = 0
+                        s.shake = 0.75
+                        spawn_blood_burst(mut s, s.bird.x, s.bird.y, BIRD_Z, 30, 3.6)
+                        trigger_sfx(mut s, SFX_GRAZE, 110.0, 0.30, 0.38)
+                    }
+                }
+            } else if hit_result == 1 && !obs.grazed && s.bird.phase_timer <= 0.0 && s.bird.invuln_timer <= 0.0 {
+                s.obstacles[i].grazed = true
+                s.bird.vitality = std.f32.max(0.0, s.bird.vitality - 20.0)
+                s.bird.is_bleeding = true
+                s.bird.bleed_timer = 0.0
+                s.bird.bleed_severity = std.f32.max(s.bird.bleed_severity + 0.3, 1.0)
+                s.bird.hurt_flash = 0.75
+                s.bird.invuln_timer = 0.55
+                s.shake = 0.45
+                spawn_blood_burst(mut s, s.bird.x, s.bird.y, BIRD_Z, 20, 2.8)
+                trigger_sfx(mut s, SFX_GRAZE, 145.0, 0.22, 0.30)
+                if s.bird.vitality <= 0.0 {
+                    end_run(mut s, .BledOut)
+                    return
+                }
+            }
+        }
+
+        if !obs.passed && obs.z < BIRD_Z - 0.8 {
+            s.obstacles[i].passed = true
+            if !obs.hit && !obs.grazed {
+                let near = check_near_miss(obs, s.bird.x, s.bird.y)
+                if near {
+                    s.borrows += 1
+                    s.score += 120.0 * (1.0 + s.streak.to_f32() * 0.25)
+                    s.bird.phase_energy = std.f32.min(100.0, s.bird.phase_energy + 22.0)
+                    s.bird.borrow_flash = 0.80
+                    spawn_borrow_burst(mut s, s.bird.x, s.bird.y, BIRD_Z + 0.2)
+                    trigger_sfx(mut s, SFX_BORROW, 587.0, 0.20, 0.24)
+                    record_highlight(mut s, HL_NEAR_MISS, 94.0 + s.speed * 0.5)
+                } else {
+                    s.score += 25.0
+                    let swerve_energy = std.f32.abs(s.bird.vx) + std.f32.abs(s.bird.vy) * 0.7
+                    if swerve_energy > 2.2 || std.f32.abs(s.bird.roll) > 0.16 {
+                        record_highlight(mut s, HL_SWERVE, 52.0 + swerve_energy * 3.5 + s.speed * 0.4)
+                    }
+                }
+            }
+        }
+
+        if s.obstacles[i].z < DESPAWN_Z {
+            s.obstacles[i].active = false
+        }
+    }
+
+    update_particles(mut s, dt, s.speed)
+}
+
+pub fn collect_medkit(mut s: GameState, mx: f32, my: f32, golden: bool) {
+    let was_clutch = s.bird.is_bleeding || s.bird.vitality < 58.0
+    s.medkits_won += 1
+    // Standard Blood Pack gives +1 streak; rare Med Kit gives +2 streak (double multiplier jump!)
+    s.streak += if golden { 2 } else { 1 }
+    let heal_amt: f32 = if golden { 45.0 } else { 28.0 }
+    s.bird.vitality = std.f32.min(100.0, s.bird.vitality + heal_amt)
+    s.bird.is_bleeding = false
+    s.bird.bleed_severity = 0.0
+    let next_timer = std.f32.max(7.5, 12.0 - s.distance * 0.0025)
+    s.bird.bleed_max_timer = next_timer
+    s.bird.bleed_timer = next_timer
+    s.bird.heal_flash = 0.9
+    s.bird.phase_energy = std.f32.min(100.0, s.bird.phase_energy + (if golden { 38.0 } else { 22.0 }))
+    s.bird.dilate_energy = std.f32.min(100.0, s.bird.dilate_energy + (if golden { 35.0 } else { 24.0 }))
+    if was_clutch {
+        record_highlight(mut s, HL_CLUTCH_HEAL, if golden { 150.0 } else { 120.0 })
+    } else {
+        record_highlight(mut s, HL_MEDKIT, if golden { 95.0 } else { 62.0 })
+    }
+
+    let base_pts: f32 = if golden { 400.0 } else { 175.0 }
+    s.score += base_pts * (1.0 + (s.streak.to_f32() - 1.0) * 0.35)
+    if s.score > s.best_score {
+        s.best_score = s.score
+    }
+
+    // Phoenix Re-Ignition Burst!
+    spawn_heal_burst(mut s, mx, my, BIRD_Z + 0.3, if golden { 38 } else { 26 })
+    spawn_phoenix_flap_burst(mut s, 24)
+    let pitch = std.f32.min(880.0, 440.0 + s.streak.to_f32() * 34.0)
+    trigger_sfx(mut s, SFX_MEDKIT, pitch, 0.34, 0.32)
+}
+
+priv fn end_run(mut s: GameState, reason: DeathReason) {
+    if !s.replay_active {
+        s.saved_score = s.score
+        s.saved_distance = s.distance
+        s.saved_medkits = s.medkits_won
+        s.saved_death_reason = reason
+    }
+    s.mode = .GameOver
+    s.death_reason = reason
+    s.shake = 0.95
+    s.bird.hurt_flash = 1.0
+    if s.score > s.best_score {
+        s.best_score = s.score
+    }
+    trigger_sfx(mut s, SFX_CRASH, 95.0, 0.65, 0.42)
+}
+
+pub fn check_obstacle_hit(obs: Obstacle, bx: f32, by: f32, rx: f32, ry: f32) -> u8 {
+    if obs.kind is .RingGate {
+        let dx = std.f32.abs(bx - obs.x)
+        let dy = std.f32.abs(by - obs.y)
+        let safe_x = obs.half_w - rx
+        let safe_y = obs.half_h - ry
+        if dx <= safe_x && dy <= safe_y {
+            return 0
+        }
+        if dx <= obs.half_w + 0.14 && dy <= obs.half_h + 0.14 {
+            return 1
+        }
+        return 2
+    }
+
+    let dx = std.f32.abs(bx - obs.x)
+    let dy = std.f32.abs(by - obs.y)
+    let sum_x = obs.half_w + rx
+    let sum_y = obs.half_h + ry
+    if dx >= sum_x || dy >= sum_y {
+        return 0
+    }
+    let pen_x = sum_x - dx
+    let pen_y = sum_y - dy
+    let min_pen = std.f32.min(pen_x, pen_y)
+    if min_pen < 0.18 {
+        return 1
+    }
+    2
+}
+
+priv fn check_near_miss(obs: Obstacle, bx: f32, by: f32) -> bool {
+    if obs.kind is .RingGate {
+        let dx = std.f32.abs(bx - obs.x)
+        let dy = std.f32.abs(by - obs.y)
+        return (obs.half_w - dx) < 0.52 || (obs.half_h - dy) < 0.42
+    }
+    let dx = std.f32.abs(bx - obs.x) - obs.half_w
+    let dy = std.f32.abs(by - obs.y) - obs.half_h
+    let clearance = std.f32.max(dx, dy)
+    clearance >= 0.0 && clearance < 0.72
+}
+
+/// 3D aerodynamic particle physics inside `@derive(std.SoA)`:
+/// - Hot flames & embers experience upward thermal buoyancy + wingtip turbulence!
+/// - Arterial blood droplets & ash fall downward under gravity!
+priv fn update_particles(mut s: GameState, dt: f32, speed: f32) {
+    if s.headless_verify { return }
+    let pv = s.particles.view_of_mut()
+    let active_count: u32 = 0
+    let drag = std.f32.max(0.0, 1.0 - 2.2 * dt)
+
+    for i in 0..STAR_COUNT {
+        pv.z[i] -= speed * dt * 1.05
+        if pv.z[i] < DESPAWN_Z {
+            pv.z[i] = SPAWN_Z
+            pv.x[i] = rng_range(mut s.vfx_rng, -CORRIDOR_HALF_W * 1.5, CORRIDOR_HALF_W * 1.5)
+            pv.y[i] = rng_range(mut s.vfx_rng, -CORRIDOR_HALF_H * 1.1, CORRIDOR_HALF_H * 1.4)
+        }
+        active_count += 1
+    }
+
+    for i in STAR_COUNT..MAX_PARTICLES {
+        let life = pv.life[i]
+        if life <= 0.0 { continue }
+        let next_life = life - dt
+        pv.life[i] = next_life
+        if next_life <= 0.0 { continue }
+
+        let kind = pv.kind[i]
+        let vx = pv.vx[i] * drag
+        let vy = pv.vy[i]
+
+        if kind == PARTICLE_BLOOD {
+            vy -= 4.6 * dt
+        } else if kind == PARTICLE_ASH {
+            vy -= 1.2 * dt
+            vx += std.f32.sin(s.sim_time * 6.0 + i.to_f32()) * 0.6 * dt
+        } else if kind == PARTICLE_FLAME || kind == PARTICLE_PLASMA {
+            // Upward thermal buoyancy + curl turbulence!
+            vy += 1.65 * dt
+            vx += std.f32.sin(s.sim_time * 10.0 + i.to_f32() * 0.37) * 0.85 * dt
+        } else if kind == PARTICLE_EMBER {
+            vy += 0.95 * dt
+            vx += std.f32.cos(s.sim_time * 12.0 + i.to_f32() * 0.53) * 1.1 * dt
+        }
+
+        pv.vx[i] = vx
+        pv.vy[i] = vy
+        pv.x[i] += vx * dt
+        pv.y[i] += vy * dt
+        pv.z[i] += pv.vz[i] * dt
+        active_count += 1
+    }
+
+    s.active_particles = active_count + s.stress_active_count
+}
+
+pub fn step_stress_soa(mut pool: Particle.SoA, count: u32, dt: f32, speed: f32) -> f32 {
+    let n: u64 = std.num.min(count.to_u64(), MAX_STRESS_PARTICLES)
+    let pv = pool.view_of_mut()
+    let acc: f32 = 0.0
+    let bw = CORRIDOR_HALF_W
+    let bh = CORRIDOR_HALF_H
+    let grav = -3.2 * dt
+    let z_step = speed * dt * 0.75
+
+    for i in 0..n {
+        let vy = pv.vy[i] + grav
+        let x = pv.x[i] + pv.vx[i] * dt
+        let y = pv.y[i] + vy * dt
+        let z = pv.z[i] + pv.vz[i] * dt - z_step
+
+        let vx = pv.vx[i]
+        if x > bw {
+            x = bw
+            vx = -vx
+        } else if x < -bw {
+            x = -bw
+            vx = -vx
+        }
+        if y > bh {
+            y = bh
+            vy = -vy * 0.85
+        } else if y < -bh {
+            y = -bh
+            vy = std.f32.abs(vy) * 0.92 + 1.1
+        }
+        if z < 1.2 {
+            z = SPAWN_Z
+        }
+
+        pv.x[i] = x
+        pv.y[i] = y
+        pv.z[i] = z
+        pv.vx[i] = vx
+        pv.vy[i] = vy
+        acc += x * 0.001 + y * 0.001
+    }
+    acc
+}
+
+pub fn step_frame(mut s: GameState, dt_ms: f32, input_mask: u32, stress_count: u32) {
+    let allocs_before = std.perf.heap_allocs()
+    let dt_sec = dt_ms * 0.001
+    let want_dilate = (input_mask & INPUT_DILATE) != 0 && s.bird.dilate_energy > 4.0 && (s.mode is .Playing)
+
+    if want_dilate {
+        provide { FlightClock.SimDilate } {
+            step_world(mut s, dt_sec, input_mask, stress_count)
+        }
+    } else {
+        provide { FlightClock.Live } {
+            step_world(mut s, dt_sec, input_mask, stress_count)
+        }
+    }
+    let allocs_after = std.perf.heap_allocs()
+    s.last_frame_allocs = if allocs_after >= allocs_before { allocs_after - allocs_before } else { 0 }
+}
+
+/// Deterministic fixed-60Hz gameplay step that records a 1-byte input tape for action replays.
+pub fn step_frame_fixed(mut s: GameState, input_mask: u32, stress_count: u32) {
+    if (s.mode is .Playing) && !s.replay_active {
+        let idx = s.tape_len.to_u64()
+        if idx < MAX_TAPE_TICKS {
+            s.tape_inputs[idx] = (input_mask & 0x7F).to_u8()
+            s.tape_len += 1
+        }
+        s.run_tick += 1
+    }
+    step_frame(mut s, FIXED_DT_MS, input_mask, stress_count)
+}
+
+/// Computes the 3D Blood Director Camera — longer, deliberate cinema cuts with unobstructed
+/// sightlines + support for user camera overrides and interactive 3D orbit/pan/zoom!
+priv fn update_director_camera(mut s: GameState) {
+    let span: f32 = std.f32.max(1.0, (s.replay_end_tick - s.replay_start_tick).to_f32())
+    let rel: f32 = if s.replay_cursor >= s.replay_start_tick {
+        (s.replay_cursor - s.replay_start_tick).to_f32()
+    } else {
+        0.0
+    }
+    let progress = std.f32.clamp(rel / span, 0.0, 1.0)
+    let bx = s.bird.x
+    let by = s.bird.y
+
+    // Determine active shot: user override (1..4) or well-paced Auto Director (0)
+    let focus_dist: i64 = s.replay_cursor.to_i64() - s.replay_focus_tick.to_i64()
+    let shot: u8 = if s.replay_cam_mode == 1 {
+        0u8 // Locked Chase
+    } else if s.replay_cam_mode == 2 {
+        1u8 // Locked Wingman
+    } else if s.replay_cam_mode == 3 {
+        2u8 // Locked Hero Front
+    } else if s.replay_cam_mode == 4 {
+        3u8 // Locked High Flyby
+    } else if focus_dist >= -42 && focus_dist <= 38 {
+        2u8 // Hero Front 3/4 Cut framing the approach, clutch move, and follow-through!
+    } else if progress < 0.30 {
+        0u8 // Act 1: Dynamic 3rd-person Chase (establishes flying & swerves)
+    } else if progress < 0.56 {
+        1u8 // Act 2: Over-the-Shoulder Wingman leading into the big move
+    } else if progress < 0.80 {
+        4u8 // Act 4: Counter-Wingman burst out of the clutch moment
+    } else {
+        3u8 // Act 5: High-Altitude Canyon Flyby outro
+    }
+
+    let inward: f32 = if bx >= 0.0 { -1.0 } else { 1.0 }
+    let sweep = std.f32.sin(progress * 6.0) * 0.30
+
+    let goal_x: f32 = 0.0
+    let goal_y: f32 = 0.0
+    let goal_z: f32 = 0.0
+    let goal_tx: f32 = bx
+    let goal_ty: f32 = by
+    let goal_tz: f32 = BIRD_Z + 8.0
+    let goal_roll: f32 = 0.0
+
+    if shot == 0 {
+        // Dynamic 3rd-Person Chase — clear view of weaving & oncoming obstacles
+        goal_x = bx * 0.45
+        goal_y = by * 0.42 + 0.44
+        goal_z = 0.0
+        goal_tx = bx * 0.78
+        goal_ty = by * 0.72 + 0.14
+        goal_tz = BIRD_Z + 12.0
+        goal_roll = s.bird.roll * 0.26
+    } else if shot == 1 {
+        // Over-the-Shoulder Wingman Chase — clean sightline past the burning wingtips
+        goal_x = std.f32.clamp(bx * 0.52 + inward * 1.35, -2.9, 2.9)
+        goal_y = std.f32.clamp(by * 0.52 + 0.38 + sweep * 0.2, -1.4, 1.95)
+        goal_z = BIRD_Z - 3.70
+        goal_tx = bx * 0.90
+        goal_ty = by * 0.84 + 0.06
+        goal_tz = BIRD_Z + 9.5
+        goal_roll = inward * 0.10 + s.bird.roll * 0.20
+    } else if shot == 2 {
+        // Front 3/4 Hero Shot looking BACK at the Phoenix banking & flaring wings!
+        let orbit_t = std.f32.clamp((focus_dist.to_f32() + 42.0) / 80.0, 0.0, 1.0)
+        let arc_x = inward * (1.45 - orbit_t * 1.10)
+        goal_x = std.f32.clamp(bx * 0.48 + arc_x, -2.8, 2.8)
+        goal_y = std.f32.clamp(by * 0.52 + 0.40 - orbit_t * 0.26, -1.35, 1.85)
+        goal_z = BIRD_Z + 3.45 - orbit_t * 0.70
+        goal_tx = bx
+        goal_ty = by + 0.06
+        goal_tz = BIRD_Z - 0.30
+        goal_roll = -inward * 0.08 + s.bird.roll * 0.14
+    } else if shot == 4 {
+        // Counter-Wingman Chase bursting out of the clutch move
+        let opp = -inward
+        goal_x = std.f32.clamp(bx * 0.52 + opp * 1.20, -2.8, 2.8)
+        goal_y = std.f32.clamp(by * 0.50 - 0.16, -1.45, 1.6)
+        goal_z = BIRD_Z - 3.55
+        goal_tx = bx * 0.90
+        goal_ty = by * 0.85 + 0.12
+        goal_tz = BIRD_Z + 10.0
+        goal_roll = opp * 0.09 + s.bird.roll * 0.18
+    } else {
+        // High-Altitude Canyon Flyby Pull-Back
+        goal_x = bx * 0.30 + sweep * 0.55
+        goal_y = std.f32.clamp(by * 0.45 + 1.32, 0.25, 2.35)
+        goal_z = -0.55
+        goal_tx = bx * 0.80
+        goal_ty = by * 0.70
+        goal_tz = BIRD_Z + 11.5
+        goal_roll = s.bird.roll * 0.16
+    }
+
+    // Apply user interactive 3D orbit/pan/zoom around the Phoenix when dragged or zoomed!
+    let has_user_pan = std.f32.abs(s.replay_orbit_yaw) > 0.002
+        || std.f32.abs(s.replay_orbit_pitch) > 0.002
+        || std.f32.abs(s.replay_orbit_zoom - 1.0) > 0.005
+    if has_user_pan {
+        let ox = goal_x - bx
+        let oy = goal_y - by
+        let oz = goal_z - BIRD_Z
+        let zoom = std.f32.clamp(s.replay_orbit_zoom, 0.55, 1.85)
+        let sx = ox * zoom
+        let sy = oy * zoom
+        let sz = oz * zoom
+        let (sin_y, cos_y) = std.f32.sin_cos(s.replay_orbit_yaw)
+        let rx = sx * cos_y + sz * sin_y
+        let rz = -sx * sin_y + sz * cos_y
+        let horiz = std.f32.sqrt(rx * rx + rz * rz)
+        let ry = sy + horiz * std.f32.sin(s.replay_orbit_pitch)
+        goal_x = std.f32.clamp(bx + rx, -CORRIDOR_HALF_W + 0.35, CORRIDOR_HALF_W - 0.35)
+        goal_y = std.f32.clamp(by + ry, -CORRIDOR_HALF_H + 0.40, CORRIDOR_HALF_H - 0.25)
+        goal_z = BIRD_Z + rz
+        goal_tx = bx
+        goal_ty = by + 0.05
+        goal_tz = BIRD_Z + 0.4
+        goal_roll = 0.0
+    }
+
+    let hard_cut = !s.replay_cam_inited || (shot != s.replay_shot) || has_user_pan
+    s.replay_shot = shot
+    if hard_cut {
+        s.cam_x = goal_x
+        s.cam_y = goal_y
+        s.cam_z = goal_z
+        s.cam_tx = goal_tx
+        s.cam_ty = goal_ty
+        s.cam_tz = goal_tz
+        s.cam_roll = goal_roll
+        s.replay_cam_inited = true
+    } else {
+        let k: f32 = 0.14
+        s.cam_x += (goal_x - s.cam_x) * k
+        s.cam_y += (goal_y - s.cam_y) * k
+        s.cam_z += (goal_z - s.cam_z) * k
+        s.cam_tx += (goal_tx - s.cam_tx) * k
+        s.cam_ty += (goal_ty - s.cam_ty) * k
+        s.cam_tz += (goal_tz - s.cam_tz) * k
+        s.cam_roll += (goal_roll - s.cam_roll) * k
+    }
+}
+
+priv fn compute_safe_limit(tape_len: u32) -> u32 {
+    if tape_len < 2 { return 0 }
+    let crash_margin: u32 = if tape_len > 160 { 48 } else if tape_len > 90 { 24 } else { 12 }
+    if tape_len > crash_margin + 45 {
+        tape_len - crash_margin
+    } else {
+        tape_len - 1
+    }
+}
+
+/// Applies a custom `[start_tick, end_tick]` window + `focus_tick` and fast-forwards deterministically.
+pub fn replay_set_window(
+    mut s: GameState,
+    start_req: u32,
+    end_req: u32,
+    focus_req: u32,
+    focus_kind: u8
+) -> u32 {
+    if s.tape_len < 45 { return 0 }
+    let safe_limit = compute_safe_limit(s.tape_len)
+    if safe_limit < 35 { return 0 }
+
+    let end_t = std.num.min(safe_limit, std.num.max(end_req, 35u32))
+    let start_t = if start_req < end_t && (end_t - start_req) > 30 { start_req } else if end_t > 35 { end_t - 35 } else { 0 }
+    let focus_t = std.num.clamp(focus_req, start_t, end_t)
+
+    reset_sim_only(mut s, s.tape_seed)
+    s.replay_active = true
+    s.replay_start_tick = start_t
+    s.replay_end_tick = end_t
+    s.replay_focus_tick = focus_t
+    s.replay_focus_kind = focus_kind
+    s.replay_cursor = 0
+    s.replay_subtick = 0
+    s.replay_slomo = false
+    s.replay_cam_inited = false
+
+    for i in 0..start_t.to_u64() {
+        if !(s.mode is .Playing) { break }
+        let mask = s.tape_inputs[i].to_u32()
+        step_frame(mut s, FIXED_DT_MS, mask, 0)
+    }
+    if !(s.mode is .Playing) {
+        s.replay_active = false
+        return 0
+    }
+    s.replay_cursor = start_t
+
+    for i in 0..s.voices.len() {
+        s.voices[i] = empty_voice()
+    }
+    update_director_camera(mut s)
+    end_t - start_t
+}
+
+/// Deterministically scrubs the replay playhead to any `target_tick` in `[0, safe_limit]`.
+pub fn replay_seek(mut s: GameState, target_req: u32) -> u32 {
+    if !s.replay_active || s.tape_len < 45 { return 0 }
+    let safe_limit = compute_safe_limit(s.tape_len)
+    let target = std.num.min(target_req, safe_limit)
+
+    if target < s.replay_cursor || !(s.mode is .Playing) {
+        reset_sim_only(mut s, s.tape_seed)
+        s.replay_active = true
+        s.replay_cursor = 0
+        s.replay_subtick = 0
+        s.replay_cam_inited = false
+    }
+    while s.replay_cursor < target {
+        if !(s.mode is .Playing) { break }
+        let mask = s.tape_inputs[s.replay_cursor.to_u64()].to_u32()
+        step_frame(mut s, FIXED_DT_MS, mask, 0)
+        s.replay_cursor += 1
+    }
+    for i in 0..s.voices.len() {
+        s.voices[i] = empty_voice()
+    }
+    let focus_dist: i64 = s.replay_cursor.to_i64() - s.replay_focus_tick.to_i64()
+    s.replay_slomo = focus_dist >= -28 && focus_dist <= 24
+    s.replay_cam_inited = false
+    update_director_camera(mut s)
+    if s.mode is .Playing { 1u32 } else { 0u32 }
+}
+
+/// Updates user camera mode (0=Auto, 1=Chase, 2=Wingman, 3=Hero, 4=Flyby) + 3D orbit/pan/zoom.
+pub fn replay_set_camera(mut s: GameState, cam_mode: u8, yaw: f32, pitch: f32, zoom: f32) -> u32 {
+    s.replay_cam_mode = if cam_mode <= 4 { cam_mode } else { 0u8 }
+    s.replay_orbit_yaw = std.f32.clamp(yaw, -std.f32.PI, std.f32.PI)
+    s.replay_orbit_pitch = std.f32.clamp(pitch, -0.55, 0.75)
+    s.replay_orbit_zoom = std.f32.clamp(zoom, 0.55, 1.85)
+    if s.replay_active {
+        s.replay_cam_inited = false
+        update_director_camera(mut s)
+    }
+    1u32
+}
+
+/// Exports `[tape_len, safe_limit, start_tick, end_tick, focus_tick, focus_kind, cursor, hl_count]`.
+pub fn replay_get_info(s: GameState, mut out_info: [u32]) -> u32 {
+    if out_info.len() < 8 { return 0 }
+    let safe_limit = compute_safe_limit(s.tape_len)
+    let valid_hl: u32 = 0
+    let count = std.num.min(s.hl_count.to_u64(), MAX_HIGHLIGHTS)
+    for i in 0..count {
+        let h = s.highlights[i]
+        if h.kind != HL_NONE && h.tick >= 20 && h.tick + 15 <= safe_limit {
+            valid_hl += 1
+        }
+    }
+    out_info[0] = s.tape_len
+    out_info[1] = safe_limit
+    out_info[2] = s.replay_start_tick
+    out_info[3] = s.replay_end_tick
+    out_info[4] = s.replay_focus_tick
+    out_info[5] = s.replay_focus_kind.to_u32()
+    out_info[6] = s.replay_cursor
+    out_info[7] = valid_hl
+    1u32
+}
+
+/// Exports valid crash-free highlights as `[tick, kind, hype_int]` triples for timeline pins.
+pub fn replay_get_highlights(s: GameState, mut out_hl: [u32]) -> u32 {
+    let safe_limit = compute_safe_limit(s.tape_len)
+    let count = std.num.min(s.hl_count.to_u64(), MAX_HIGHLIGHTS)
+    let written: u64 = 0
+    for i in 0..count {
+        let h = s.highlights[i]
+        if h.kind != HL_NONE && h.tick >= 20 && h.tick + 15 <= safe_limit {
+            let base = written * 3
+            if base + 2 >= out_hl.len() { break }
+            out_hl[base] = h.tick
+            out_hl[base + 1] = h.kind.to_u32()
+            out_hl[base + 2] = std.f32.max(0.0, h.hype).to_u32()
+            written += 1
+        }
+    }
+    written.to_u32()
+}
+
+/// Prepares Blood's premade ~12.5-second (750-tick) crash-free Action Replay around the peak highlight.
+pub fn replay_prepare(mut s: GameState) -> u32 {
+    if s.tape_len < 45 {
+        return 0
+    }
+    let safe_limit = compute_safe_limit(s.tape_len)
+
+    // Reset user camera overrides when starting a fresh premade highlight
+    s.replay_cam_mode = 0
+    s.replay_orbit_yaw = 0.0
+    s.replay_orbit_pitch = 0.0
+    s.replay_orbit_zoom = 1.0
+
+    // Pick highest-hype highlight strictly inside the crash-free safe flight window
+    let best_tick: u32 = (safe_limit * 6) / 10
+    let best_kind: u8 = HL_SWERVE
+    let best_hype: f32 = -1.0
+    let count = std.num.min(s.hl_count.to_u64(), MAX_HIGHLIGHTS)
+    for i in 0..count {
+        let h = s.highlights[i]
+        if h.kind != HL_NONE && h.tick >= 35 && h.tick + 25 <= safe_limit && h.hype >= best_hype {
+            best_hype = h.hype
+            best_tick = h.tick
+            best_kind = h.kind
+        }
+    }
+
+    // Build a well-paced ~12.5s (750 tick) crash-free action window (7.0s lead-in, 5.5s follow-through)
+    let lead: u32 = 420
+    let tail: u32 = 330
+    let end_t: u32 = std.num.min(safe_limit, best_tick + tail)
+    let start_t: u32 = if end_t > (lead + tail) {
+        if best_tick > lead { best_tick - lead } else { 0 }
+    } else if end_t > 750 {
+        end_t - 750
+    } else {
+        0
+    }
+    replay_set_window(mut s, start_t, end_t, best_tick, best_kind)
+}
+
+/// Steps one display frame of the Blood Action Replay Director.
+/// Automatically injects deterministic 0.5x bullet-time around the peak highlight beat!
+/// Stops immediately if the run ever exits Playing mode so a crash is never shown.
+pub fn replay_step(mut s: GameState, stress_count: u32) -> u32 {
+    if !s.replay_active || !(s.mode is .Playing) { return 0 }
+    if s.replay_cursor >= s.replay_end_tick {
+        return 0
+    }
+
+    let focus_dist: i64 = s.replay_cursor.to_i64() - s.replay_focus_tick.to_i64()
+    let in_slomo = focus_dist >= -28 && focus_dist <= 24
+    s.replay_slomo = in_slomo
+
+    let advance = if in_slomo {
+        s.replay_subtick += 1
+        (s.replay_subtick % 2) == 0
+    } else {
+        s.replay_subtick = 0
+        true
+    }
+
+    if advance && s.replay_cursor < s.replay_end_tick {
+        let mask = s.tape_inputs[s.replay_cursor.to_u64()].to_u32()
+        step_frame(mut s, FIXED_DT_MS, mask, stress_count)
+        s.replay_cursor += 1
+    }
+
+    if !(s.mode is .Playing) {
+        return 0
+    }
+    update_director_camera(mut s)
+    if s.replay_cursor >= s.replay_end_tick { 0u32 } else { 1u32 }
+}
+
+/// Exits Action Replay mode and restores the player's Game Over summary cleanly.
+pub fn replay_cancel(mut s: GameState) {
+    s.replay_active = false
+    s.replay_slomo = false
+    s.mode = .GameOver
+    s.score = s.saved_score
+    s.distance = s.saved_distance
+    s.medkits_won = s.saved_medkits
+    s.death_reason = s.saved_death_reason
+    for i in 0..s.voices.len() {
+        s.voices[i] = empty_voice()
+    }
+}
+
+/// Exports the recorded deterministic run seed + 60Hz input tape bytes (zero allocs).
+pub fn export_tape(s: GameState, mut out_meta: [u32], mut out_bytes: [u8]) -> u32 {
+    if out_meta.len() < 3 { return 0 }
+    let n = std.num.min(s.tape_len.to_u64(), out_bytes.len())
+    out_meta[0] = (s.tape_seed & 0xFFFF_FFFFu64).to_u32()
+    out_meta[1] = (s.tape_seed >> 32).to_u32()
+    out_meta[2] = n.to_u32()
+    for i in 0..n {
+        out_bytes[i] = s.tape_inputs[i]
+    }
+    n.to_u32()
+}
+
+/// Headless zero-alloc Blood WASM verifier for anti-cheat leaderboard validation.
+/// Replays `(seed, tape[0..tape_len])` and writes `[score, distance, medkits, mode, death_reason, ticks]` into `out_stats`.
+pub fn verify_tape(mut s: GameState, seed: u64, tape: [u8], tape_len: u32, mut out_stats: [f32]) -> u32 {
+    if out_stats.len() < 6 { return 0 }
+    let n = std.num.min(std.num.min(tape_len.to_u64(), tape.len()), MAX_TAPE_TICKS)
+    if n == 0 { return 0 }
+
+    s.headless_verify = true
+    reset_sim_only(mut s, seed)
+    s.replay_active = true
+    let ticks_run: u64 = 0
+    for i in 0..n {
+        if !(s.mode is .Playing) { break }
+        let mask = (tape[i] & 0x7Fu8).to_u32()
+        step_frame(mut s, FIXED_DT_MS, mask, 0)
+        ticks_run += 1
+    }
+    s.replay_active = false
+    s.headless_verify = false
+
+    out_stats[0] = s.score
+    out_stats[1] = s.distance
+    out_stats[2] = s.medkits_won.to_f32()
+    out_stats[3] = match s.mode { .Title => 0.0, .Playing => 1.0, .GameOver => 2.0 }
+    out_stats[4] = match s.death_reason { .None => 0.0, .BledOut => 1.0, .ObstacleCrash => 2.0 }
+    out_stats[5] = ticks_run.to_f32()
+    1u32
+}
+
+/// Loads an external leaderboard `(seed, tape)` into Blood, detects its peak highlights,
+/// and prepares the multi-angle Action Replay Director. Returns replay tick count (0 if invalid).
+pub fn replay_load_tape(mut s: GameState, seed: u64, tape: [u8], tape_len: u32) -> u32 {
+    let n = std.num.min(std.num.min(tape_len.to_u64(), tape.len()), MAX_TAPE_TICKS)
+    if n < 45 { return 0 }
+
+    s.tape_seed = if seed == 0 { 0xB100_D1A9_2026_0026u64 } else { seed }
+    s.tape_len = n.to_u32()
+    s.run_tick = 0
+    s.hl_count = 0
+    s.replay_active = false
+    for i in 0..s.highlights.len() {
+        s.highlights[i] = empty_highlight()
+    }
+    for i in 0..n {
+        s.tape_inputs[i] = tape[i] & 0x7Fu8
+    }
+
+    // Fast headless analysis pass to auto-tag clutch saves, near misses & final stats
+    s.headless_verify = true
+    reset_sim_only(mut s, s.tape_seed)
+    for i in 0..n {
+        if !(s.mode is .Playing) { break }
+        s.run_tick = i.to_u32()
+        let mask = s.tape_inputs[i].to_u32()
+        step_frame(mut s, FIXED_DT_MS, mask, 0)
+    }
+    s.headless_verify = false
+    s.saved_score = s.score
+    s.saved_distance = s.distance
+    s.saved_medkits = s.medkits_won
+    s.saved_death_reason = s.death_reason
+
+    replay_prepare(mut s)
+}

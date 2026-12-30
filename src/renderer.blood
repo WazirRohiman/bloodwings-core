@@ -1,0 +1,1067 @@
+namespace blood_lang
+
+// =============================================================================
+// Pure-Blood 60 FPS HD (1280x720) 3D Phoenix & Atmospheric Software Renderer
+// Features: Crisp 720p resolution, feathered sunset sky dome, layered mountains,
+// directionally-lit 3D architectural structures, additive blackbody 3D Phoenix
+// flame & wingtip vortex ember physics, sculpted multi-feather Phoenix with
+// flowing tail plumes, and zero heap allocations per frame.
+// =============================================================================
+
+const W_I32: i32 = 1280
+const H_I32: i32 = 720
+
+@inline(always)
+priv fn clamp_u8(v: i32) -> u8 {
+    if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
+}
+
+@inline(always)
+priv fn put_px(mut fb: [u8], x: i32, y: i32, r: u8, g: u8, b: u8) {
+    if x < 0 || x >= W_I32 || y < 0 || y >= H_I32 { return }
+    let off: u64 = ((y * W_I32 + x) * 4).to_u64()
+    if off + 3 >= fb.len() { return }
+    fb[off] = r
+    fb[off + 1] = g
+    fb[off + 2] = b
+    fb[off + 3] = 255u8
+}
+
+@inline(always)
+priv fn blend_px(mut fb: [u8], x: i32, y: i32, r: u8, g: u8, b: u8, alpha: i32) {
+    if x < 0 || x >= W_I32 || y < 0 || y >= H_I32 || alpha <= 0 { return }
+    let off: u64 = ((y * W_I32 + x) * 4).to_u64()
+    if off + 3 >= fb.len() { return }
+    if alpha >= 255 {
+        fb[off] = r
+        fb[off + 1] = g
+        fb[off + 2] = b
+        fb[off + 3] = 255u8
+        return
+    }
+    let inv = 255 - alpha
+    fb[off] = ((r.to_i32() * alpha + fb[off].to_i32() * inv) >> 8).to_u8()
+    fb[off + 1] = ((g.to_i32() * alpha + fb[off + 1].to_i32() * inv) >> 8).to_u8()
+    fb[off + 2] = ((b.to_i32() * alpha + fb[off + 2].to_i32() * inv) >> 8).to_u8()
+    fb[off + 3] = 255u8
+}
+
+/// Additive light blending for glowing Phoenix fire, embers, and solar bloom!
+@inline(always)
+priv fn add_px(mut fb: [u8], x: i32, y: i32, r: u8, g: u8, b: u8, alpha: i32) {
+    if x < 0 || x >= W_I32 || y < 0 || y >= H_I32 || alpha <= 0 { return }
+    let off: u64 = ((y * W_I32 + x) * 4).to_u64()
+    if off + 3 >= fb.len() { return }
+    let nr = fb[off].to_i32() + ((r.to_i32() * alpha) >> 8)
+    let ng = fb[off + 1].to_i32() + ((g.to_i32() * alpha) >> 8)
+    let nb = fb[off + 2].to_i32() + ((b.to_i32() * alpha) >> 8)
+    fb[off] = if nr > 255 { 255u8 } else { nr.to_u8() }
+    fb[off + 1] = if ng > 255 { 255u8 } else { ng.to_u8() }
+    fb[off + 2] = if nb > 255 { 255u8 } else { nb.to_u8() }
+    fb[off + 3] = 255u8
+}
+
+priv fn fill_rect(mut fb: [u8], x0: i32, y0: i32, x1: i32, y1: i32, r: u8, g: u8, b: u8, alpha: i32) {
+    let cx0 = if x0 < 0 { 0 } else { x0 }
+    let cy0 = if y0 < 0 { 0 } else { y0 }
+    let cx1 = if x1 > W_I32 { W_I32 } else { x1 }
+    let cy1 = if y1 > H_I32 { H_I32 } else { y1 }
+    if cx0 >= cx1 || cy0 >= cy1 { return }
+
+    if alpha >= 255 {
+        for y in cy0..cy1 {
+            let row_base = y * W_I32
+            for x in cx0..cx1 {
+                let off: u64 = ((row_base + x) * 4).to_u64()
+                if off + 3 < fb.len() {
+                    fb[off] = r
+                    fb[off + 1] = g
+                    fb[off + 2] = b
+                    fb[off + 3] = 255u8
+                }
+            }
+        }
+    } else {
+        let inv = 255 - alpha
+        let ra = r.to_i32() * alpha
+        let ga = g.to_i32() * alpha
+        let ba = b.to_i32() * alpha
+        for y in cy0..cy1 {
+            let row_base = y * W_I32
+            for x in cx0..cx1 {
+                let off: u64 = ((row_base + x) * 4).to_u64()
+                if off + 3 < fb.len() {
+                    fb[off] = ((ra + fb[off].to_i32() * inv) >> 8).to_u8()
+                    fb[off + 1] = ((ga + fb[off + 1].to_i32() * inv) >> 8).to_u8()
+                    fb[off + 2] = ((ba + fb[off + 2].to_i32() * inv) >> 8).to_u8()
+                    fb[off + 3] = 255u8
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_rect_outline(mut fb: [u8], x0: i32, y0: i32, x1: i32, y1: i32, thick: i32, r: u8, g: u8, b: u8, alpha: i32) {
+    fill_rect(mut fb, x0, y0, x1, y0 + thick, r, g, b, alpha)
+    fill_rect(mut fb, x0, y1 - thick, x1, y1, r, g, b, alpha)
+    fill_rect(mut fb, x0, y0 + thick, x0 + thick, y1 - thick, r, g, b, alpha)
+    fill_rect(mut fb, x1 - thick, y0 + thick, x1, y1 - thick, r, g, b, alpha)
+}
+
+priv fn draw_line(mut fb: [u8], x0_in: i32, y0_in: i32, x1_in: i32, y1_in: i32, r: u8, g: u8, b: u8, alpha: i32) {
+    let x0 = x0_in
+    let y0 = y0_in
+    let x1 = x1_in
+    let y1 = y1_in
+    let dx = if x1 >= x0 { x1 - x0 } else { x0 - x1 }
+    let dy = if y1 >= y0 { y1 - y0 } else { y0 - y1 }
+    let sx = if x0 < x1 { 1 } else { -1 }
+    let sy = if y0 < y1 { 1 } else { -1 }
+    let err = dx - dy
+
+    let steps: i32 = 0
+    while steps < 2200 {
+        blend_px(mut fb, x0, y0, r, g, b, alpha)
+        if x0 == x1 && y0 == y1 { break }
+        let e2 = err * 2
+        if e2 > -dy {
+            err -= dy
+            x0 += sx
+        }
+        if e2 < dx {
+            err += dx
+            y0 += sy
+        }
+        steps += 1
+    }
+}
+
+priv fn fill_circle(mut fb: [u8], cx: i32, cy: i32, rad: i32, r: u8, g: u8, b: u8, alpha: i32) {
+    if rad <= 0 { return }
+    let r2 = rad * rad
+    let y0 = if cy - rad < 0 { 0 } else { cy - rad }
+    let y1 = if cy + rad > H_I32 - 1 { H_I32 - 1 } else { cy + rad }
+    let x0 = if cx - rad < 0 { 0 } else { cx - rad }
+    let x1 = if cx + rad > W_I32 - 1 { W_I32 - 1 } else { cx + rad }
+    for y in y0..=y1 {
+        let dy = y - cy
+        let dy2 = dy * dy
+        for x in x0..=x1 {
+            let dx = x - cx
+            if dx * dx + dy2 <= r2 {
+                blend_px(mut fb, x, y, r, g, b, alpha)
+            }
+        }
+    }
+}
+
+/// Soft radial glow disc using additive light accumulation (for Phoenix fire & embers!).
+priv fn add_glow_disc(mut fb: [u8], cx: i32, cy: i32, rad: i32, r: u8, g: u8, b: u8, alpha: i32) {
+    if rad <= 0 || alpha <= 0 { return }
+    let y0 = if cy - rad < 0 { 0 } else { cy - rad }
+    let y1 = if cy + rad > H_I32 - 1 { H_I32 - 1 } else { cy + rad }
+    let x0 = if cx - rad < 0 { 0 } else { cx - rad }
+    let x1 = if cx + rad > W_I32 - 1 { W_I32 - 1 } else { cx + rad }
+    let inv_r2 = 1.0 / (rad * rad).to_f32()
+    for y in y0..=y1 {
+        let dy = y - cy
+        let dy2 = dy * dy
+        for x in x0..=x1 {
+            let dx = x - cx
+            let d2 = (dx * dx + dy2).to_f32() * inv_r2
+            if d2 < 1.0 {
+                let falloff = (1.0 - d2)
+                let a = (alpha.to_f32() * falloff * falloff).to_i32()
+                add_px(mut fb, x, y, r, g, b, a)
+            }
+        }
+    }
+}
+
+priv fn fill_ellipse(mut fb: [u8], cx: i32, cy: i32, rx: i32, ry: i32, r: u8, g: u8, b: u8, alpha: i32) {
+    if rx <= 0 || ry <= 0 { return }
+    let y0 = if cy - ry < 0 { 0 } else { cy - ry }
+    let y1 = if cy + ry > H_I32 - 1 { H_I32 - 1 } else { cy + ry }
+    let x0 = if cx - rx < 0 { 0 } else { cx - rx }
+    let x1 = if cx + rx > W_I32 - 1 { W_I32 - 1 } else { cx + rx }
+    let frx = rx.to_f32()
+    let fry = ry.to_f32()
+    for y in y0..=y1 {
+        let ny = (y - cy).to_f32() / fry
+        let ny2 = ny * ny
+        for x in x0..=x1 {
+            let nx = (x - cx).to_f32() / frx
+            let d2 = nx * nx + ny2
+            if d2 <= 1.0 {
+                let edge = std.f32.clamp((1.0 - d2) * 2.6, 0.0, 1.0)
+                let a = (alpha.to_f32() * edge).to_i32()
+                blend_px(mut fb, x, y, r, g, b, a)
+            }
+        }
+    }
+}
+
+priv fn draw_ring(mut fb: [u8], cx: i32, cy: i32, rad: i32, thick: i32, r: u8, g: u8, b: u8, alpha: i32) {
+    if rad <= 1 { return }
+    let r_out2 = rad * rad
+    let inner = if rad > thick { rad - thick } else { 0 }
+    let r_in2 = inner * inner
+    let y0 = if cy - rad < 0 { 0 } else { cy - rad }
+    let y1 = if cy + rad > H_I32 - 1 { H_I32 - 1 } else { cy + rad }
+    let x0 = if cx - rad < 0 { 0 } else { cx - rad }
+    let x1 = if cx + rad > W_I32 - 1 { W_I32 - 1 } else { cx + rad }
+    for y in y0..=y1 {
+        let dy = y - cy
+        let dy2 = dy * dy
+        for x in x0..=x1 {
+            let dx = x - cx
+            let d2 = dx * dx + dy2
+            if d2 <= r_out2 && d2 >= r_in2 {
+                blend_px(mut fb, x, y, r, g, b, alpha)
+            }
+        }
+    }
+}
+
+priv fn fill_tri(
+    mut fb: [u8],
+    ax: f32, ay: f32,
+    bx: f32, by: f32,
+    cx: f32, cy: f32,
+    r: u8, g: u8, b: u8,
+    alpha: i32
+) {
+    let min_x = std.f32.floor(std.f32.min(ax, std.f32.min(bx, cx))).to_i32()
+    let max_x = std.f32.ceil(std.f32.max(ax, std.f32.max(bx, cx))).to_i32()
+    let min_y = std.f32.floor(std.f32.min(ay, std.f32.min(by, cy))).to_i32()
+    let max_y = std.f32.ceil(std.f32.max(ay, std.f32.max(by, cy))).to_i32()
+
+    let x0 = if min_x < 0 { 0 } else { min_x }
+    let x1 = if max_x > W_I32 - 1 { W_I32 - 1 } else { max_x }
+    let y0 = if min_y < 0 { 0 } else { min_y }
+    let y1 = if max_y > H_I32 - 1 { H_I32 - 1 } else { max_y }
+    if x0 > x1 || y0 > y1 { return }
+
+    let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+    if std.f32.abs(area) < 0.001 { return }
+    let sign: f32 = if area > 0.0 { 1.0 } else { -1.0 }
+
+    for y in y0..=y1 {
+        let py = y.to_f32() + 0.5
+        for x in x0..=x1 {
+            let px = x.to_f32() + 0.5
+            let w0 = ((bx - ax) * (py - ay) - (by - ay) * (px - ax)) * sign
+            let w1 = ((cx - bx) * (py - by) - (cy - by) * (px - bx)) * sign
+            let w2 = ((ax - cx) * (py - cy) - (ay - cy) * (px - cx)) * sign
+            if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                blend_px(mut fb, x, y, r, g, b, alpha)
+            }
+        }
+    }
+}
+
+priv fn fill_quad(
+    mut fb: [u8],
+    x0: f32, y0: f32,
+    x1: f32, y1: f32,
+    x2: f32, y2: f32,
+    x3: f32, y3: f32,
+    r: u8, g: u8, b: u8,
+    alpha: i32
+) {
+    fill_tri(mut fb, x0, y0, x1, y1, x2, y2, r, g, b, alpha)
+    fill_tri(mut fb, x0, y0, x2, y2, x3, y3, r, g, b, alpha)
+}
+
+@derive(Copy)
+priv struct Cam {
+    x: f32
+    y: f32
+    focal: f32
+    horizon_y: f32
+}
+
+@inline(always)
+priv fn proj_x(cam: Cam, wx: f32, wz: f32) -> f32 {
+    640.0 + ((wx - cam.x) / wz) * cam.focal
+}
+
+@inline(always)
+priv fn proj_y(cam: Cam, wy: f32, wz: f32) -> f32 {
+    cam.horizon_y - ((wy - cam.y) / wz) * cam.focal
+}
+
+@inline(always)
+priv fn fog_mix(v: i32, fog_v: i32, f: f32) -> u8 {
+    let out = v.to_f32() * (1.0 - f) + fog_v.to_f32() * f
+    clamp_u8(out.to_i32())
+}
+
+/// Crisp HD sunset sky dome, additive solar glow, layered mountain ridges, and valley floor!
+priv fn draw_world_environment(mut fb: [u8], cam: Cam, s: GameState) {
+    let hy = cam.horizon_y.to_i32()
+    let dilate: f32 = if s.bird.dilate_active { 1.0 } else { 0.0 }
+
+    for y in 0..H_I32 {
+        let r: u8 = 0u8
+        let g: u8 = 0u8
+        let b: u8 = 0u8
+        if y <= hy {
+            let t = std.f32.clamp(y.to_f32() / std.f32.max(1.0, cam.horizon_y), 0.0, 1.0)
+            let t2 = t * t
+            let t4 = t2 * t2
+            let sr = 16.0 + t * 50.0 + t4 * (148.0 - dilate * 72.0)
+            let sg = 22.0 + t * 34.0 + t4 * (68.0 + dilate * 42.0)
+            let sb = 44.0 + t * 44.0 + t4 * (22.0 + dilate * 86.0)
+            r = clamp_u8(sr.to_i32())
+            g = clamp_u8(sg.to_i32())
+            b = clamp_u8(sb.to_i32())
+        } else {
+            let depth_t = std.f32.clamp((y - hy).to_f32() / std.f32.max(1.0, 720.0 - cam.horizon_y), 0.0, 1.0)
+            let fog = 1.0 - depth_t
+            let fog2 = fog * fog
+            let persp_z = 28.0 / (depth_t + 0.065)
+            let band = std.f32.sin((persp_z + s.tunnel_scroll) * 0.52)
+            let shade = band * 4.5 * depth_t
+
+            let gr = 32.0 + fog2 * (116.0 - dilate * 56.0) + shade
+            let gg = 30.0 + fog2 * (66.0 + dilate * 26.0) + shade
+            let gb = 39.0 + fog2 * (58.0 + dilate * 60.0) + shade
+            r = clamp_u8(gr.to_i32())
+            g = clamp_u8(gg.to_i32())
+            b = clamp_u8(gb.to_i32())
+        }
+
+        let row_off: u64 = (y * W_I32 * 4).to_u64()
+        for x in 0..1280u64 {
+            let off = row_off + x * 4
+            if off + 3 < fb.len() {
+                fb[off] = r
+                fb[off + 1] = g
+                fb[off + 2] = b
+                fb[off + 3] = 255u8
+            }
+        }
+    }
+
+    // Smooth additive sunset solar bloom (silky zero-banding glow!)
+    let sun_x = (640.0 - cam.x * 13.0).to_i32()
+    let sun_y = hy - 34
+    add_glow_disc(mut fb, sun_x, sun_y, 170, 195u8, 88u8, 48u8, 125)
+    add_glow_disc(mut fb, sun_x, sun_y, 82, 245u8, 162u8, 92u8, 160)
+    fill_ellipse(mut fb, sun_x, sun_y, 34, 34, 255u8, 240u8, 206u8, 230)
+
+    // Soft dusk sky clouds
+    let c_shift = cam.x * 18.0
+    fill_ellipse(mut fb, (295.0 - c_shift).to_i32(), hy - 180, 175, 16, 185u8, 114u8, 112u8, 36)
+    fill_ellipse(mut fb, (945.0 - c_shift).to_i32(), hy - 150, 205, 19, 198u8, 122u8, 108u8, 40)
+    fill_ellipse(mut fb, (585.0 - c_shift * 0.7).to_i32(), hy - 224, 150, 14, 150u8, 98u8, 116u8, 28)
+
+    // Crisp multi-layered craggy mountain silhouettes + warm sunlit ridge rim!
+    let ridge_shift = cam.x * 22.0
+    for x in 0..W_I32 {
+        let fx = (x.to_f32() + ridge_shift) * 0.0072
+        let h_far = 36.0 + std.f32.sin(fx) * 24.0 + std.f32.sin(fx * 2.7 + 1.1) * 12.0 + std.f32.cos(fx * 6.3) * 5.0
+        let top_far = hy - h_far.to_i32()
+        if top_far >= 0 && top_far < hy {
+            // Subtle warm sunset rim on far ridge crests
+            let sun_prox = std.f32.clamp(1.0 - std.f32.abs(x.to_f32() - sun_x.to_f32()) / 380.0, 0.0, 1.0)
+            if sun_prox > 0.15 {
+                blend_px(mut fb, x, top_far, 245u8, 154u8, 108u8, (sun_prox * 175.0).to_i32())
+            }
+            for y in (top_far + 1)..hy {
+                blend_px(mut fb, x, y, 72u8, 42u8, 60u8, 195)
+            }
+        }
+        let fx2 = (x.to_f32() + ridge_shift * 1.45) * 0.0115 + 2.4
+        let h_near = 18.0 + std.f32.sin(fx2) * 13.0 + std.f32.cos(fx2 * 2.6) * 7.0 + std.f32.sin(fx2 * 6.8) * 2.5
+        let top_near = hy - h_near.to_i32()
+        if top_near >= 0 && top_near < hy {
+            blend_px(mut fb, x, top_near, 118u8, 72u8, 82u8, 175)
+            for y in (top_near + 1)..hy {
+                blend_px(mut fb, x, y, 40u8, 28u8, 42u8, 238)
+            }
+        }
+    }
+    // Crisp horizon seam line separating sky & canyon floor
+    fill_rect(mut fb, 0, hy, W_I32, hy + 1, 212u8, 128u8, 102u8, 120)
+
+    // Subtle sunlit river/canyon roadbed & valley boundary stone markers
+    let hw = CORRIDOR_HALF_W
+    let hh = CORRIDOR_HALF_H
+    let z_near: f32 = 1.6
+    let z_far: f32 = SPAWN_Z
+
+    let fl_nx = proj_x(cam, -hw, z_near).to_i32()
+    let fr_nx = proj_x(cam, hw, z_near).to_i32()
+    let f_ny = proj_y(cam, -hh, z_near).to_i32()
+
+    let fl_fx = proj_x(cam, -hw, z_far).to_i32()
+    let fr_fx = proj_x(cam, hw, z_far).to_i32()
+    let f_fy = proj_y(cam, -hh, z_far).to_i32()
+
+    let rl_nx = proj_x(cam, -hw * 0.34, z_near)
+    let rr_nx = proj_x(cam, hw * 0.34, z_near)
+    let rl_fx = proj_x(cam, -hw * 0.34, z_far)
+    let rr_fx = proj_x(cam, hw * 0.34, z_far)
+    fill_quad(mut fb, rl_fx, f_fy.to_f32(), rr_fx, f_fy.to_f32(), rr_nx, f_ny.to_f32(), rl_nx, f_ny.to_f32(), 118u8, 76u8, 80u8, 44)
+
+    draw_line(mut fb, fl_nx, f_ny, fl_fx, f_fy, 146u8, 96u8, 88u8, 128)
+    draw_line(mut fb, fr_nx, f_ny, fr_fx, f_fy, 146u8, 96u8, 88u8, 128)
+
+    let spacing: f32 = 10.0
+    let offset = std.f32.rem_euclid(s.tunnel_scroll, spacing)
+    for k in 0..8i32 {
+        let z = (k.to_f32() + 1.0) * spacing - offset
+        if z < 2.2 || z > z_far { continue }
+        let fade = std.f32.clamp(1.0 - z / z_far, 0.08, 1.0)
+        let alpha = (fade * fade * 115.0).to_i32()
+        let lx = proj_x(cam, -hw, z).to_i32()
+        let rx = proj_x(cam, hw, z).to_i32()
+        let by = proj_y(cam, -hh, z).to_i32()
+        let ty = proj_y(cam, -hh + 0.58, z).to_i32()
+        draw_line(mut fb, lx, by, lx, ty, 182u8, 124u8, 106u8, alpha)
+        draw_line(mut fb, rx, by, rx, ty, 182u8, 124u8, 106u8, alpha)
+        draw_line(mut fb, lx, by, rx, by, 134u8, 88u8, 86u8, alpha / 2)
+    }
+}
+
+/// Crisp HD directionally-lit 3D architectural obstacle with beveled rim highlights,
+/// recessed panel framing, vertical structural ribs, and sunset atmospheric perspective!
+priv fn draw_3d_structure(
+    mut fb: [u8],
+    cam: Cam,
+    x0: f32, y0: f32,
+    x1: f32, y1: f32,
+    z_front: f32, z_back: f32,
+    fr: i32, fg: i32, fb_c: i32,
+    trim_r: i32, trim_g: i32, trim_b: i32
+) {
+    if z_front < 1.0 { return }
+    let fog = std.f32.clamp((z_front - 12.0) / 72.0, 0.0, 0.84)
+    let fog_r = 166
+    let fog_g = 94
+    let fog_b = 88
+
+    let r_front = fog_mix(fr, fog_r, fog)
+    let g_front = fog_mix(fg, fog_g, fog)
+    let b_front = fog_mix(fb_c, fog_b, fog)
+
+    let r_top = fog_mix(fr + 48, fog_r, fog)
+    let g_top = fog_mix(fg + 34, fog_g, fog)
+    let b_top = fog_mix(fb_c + 22, fog_b, fog)
+
+    let r_left = fog_mix(fr + 20, fog_r, fog)
+    let g_left = fog_mix(fg + 12, fog_g, fog)
+    let b_left = fog_mix(fb_c + 8, fog_b, fog)
+
+    let r_dark = fog_mix((fr * 58) / 100, fog_r, fog)
+    let g_dark = fog_mix((fg * 58) / 100, fog_g, fog)
+    let b_dark = fog_mix((fb_c * 68) / 100, fog_b, fog)
+
+    let r_trim = fog_mix(trim_r, fog_r, fog * 0.70)
+    let g_trim = fog_mix(trim_g, fog_g, fog * 0.70)
+    let b_trim = fog_mix(trim_b, fog_b, fog * 0.70)
+
+    let fx0 = proj_x(cam, x0, z_front)
+    let fx1 = proj_x(cam, x1, z_front)
+    let fy_top = proj_y(cam, y1, z_front)
+    let fy_bot = proj_y(cam, y0, z_front)
+
+    let bx0 = proj_x(cam, x0, z_back)
+    let bx1 = proj_x(cam, x1, z_back)
+    let by_top = proj_y(cam, y1, z_back)
+    let by_bot = proj_y(cam, y0, z_back)
+
+    if cam.x < x0 {
+        fill_quad(mut fb, fx0, fy_top, bx0, by_top, bx0, by_bot, fx0, fy_bot, r_left, g_left, b_left, 255)
+    } else if cam.x > x1 {
+        fill_quad(mut fb, fx1, fy_top, bx1, by_top, bx1, by_bot, fx1, fy_bot, r_dark, g_dark, b_dark, 255)
+    }
+    if cam.y > y1 {
+        fill_quad(mut fb, fx0, fy_top, fx1, fy_top, bx1, by_top, bx0, by_top, r_top, g_top, b_top, 255)
+    } else if cam.y < y0 {
+        fill_quad(mut fb, fx0, fy_bot, fx1, fy_bot, bx1, by_bot, bx0, by_bot, r_dark, g_dark, b_dark, 255)
+    }
+
+    let ix0 = fx0.to_i32()
+    let ix1 = fx1.to_i32()
+    let iy0 = fy_top.to_i32()
+    let iy1 = fy_bot.to_i32()
+
+    // Vertically shaded front face (warmer sunlit upper half -> deeper shadowed lower half!)
+    let cy0 = if iy0 < 0 { 0 } else { iy0 }
+    let cy1 = if iy1 > H_I32 { H_I32 } else { iy1 }
+    let cx0 = if ix0 < 0 { 0 } else { ix0 }
+    let cx1 = if ix1 > W_I32 { W_I32 } else { ix1 }
+    let total_h = std.f32.max(1.0, (iy1 - iy0).to_f32())
+    if cx0 < cx1 && cy0 < cy1 {
+        for y in cy0..cy1 {
+            let v = std.f32.clamp((y - iy0).to_f32() / total_h, 0.0, 1.0)
+            let lift = ((0.5 - v) * 26.0 * (1.0 - fog)).to_i32()
+            let rr = clamp_u8(r_front.to_i32() + lift)
+            let rg = clamp_u8(g_front.to_i32() + (lift * 4) / 5)
+            let rb = clamp_u8(b_front.to_i32() + (lift * 3) / 5)
+            let row_base = y * W_I32
+            for x in cx0..cx1 {
+                let off: u64 = ((row_base + x) * 4).to_u64()
+                if off + 3 < fb.len() {
+                    fb[off] = rr
+                    fb[off + 1] = rg
+                    fb[off + 2] = rb
+                    fb[off + 3] = 255u8
+                }
+            }
+        }
+    }
+
+    // Razor-crisp beveled highlights, dark contact-occlusion outline & architectural rib seams
+    let bevel = if z_front < 24.0 { 3 } else { 2 }
+    fill_rect(mut fb, ix0, iy0, ix1, iy0 + bevel, r_top, g_top, b_top, 240)
+    fill_rect(mut fb, ix0, iy0, ix0 + bevel, iy1, r_left, g_left, b_left, 195)
+    fill_rect(mut fb, ix0, iy1 - bevel, ix1, iy1, r_dark, g_dark, b_dark, 245)
+    draw_rect_outline(mut fb, ix0, iy0, ix1, iy1, 1, r_trim, g_trim, b_trim, 225)
+    if z_front < 38.0 {
+        draw_rect_outline(mut fb, ix0 - 1, iy0 - 1, ix1 + 1, iy1 + 1, 1, 22u8, 16u8, 24u8, 145)
+    }
+
+    let pw = ix1 - ix0
+    let ph = iy1 - iy0
+    if pw > 58 && ph > 32 {
+        let inset = if z_front < 24.0 { 10 } else { 6 }
+        draw_rect_outline(mut fb, ix0 + inset, iy0 + inset, ix1 - inset, iy1 - inset, 1, r_dark, g_dark, b_dark, 165)
+        draw_line(mut fb, ix0 + inset + 1, iy0 + inset + 1, ix1 - inset - 1, iy0 + inset + 1, r_top, g_top, b_top, 115)
+        let mid_y = (iy0 + iy1) / 2
+        draw_line(mut fb, ix0 + inset, mid_y, ix1 - inset, mid_y, r_dark, g_dark, b_dark, 130)
+        draw_line(mut fb, ix0 + inset, mid_y + 1, ix1 - inset, mid_y + 1, r_top, g_top, b_top, 80)
+        let q1 = ix0 + pw / 3
+        let q2 = ix0 + (pw * 2) / 3
+        draw_line(mut fb, q1, iy0 + inset, q1, iy1 - inset, r_dark, g_dark, b_dark, 120)
+        draw_line(mut fb, q2, iy0 + inset, q2, iy1 - inset, r_dark, g_dark, b_dark, 120)
+    }
+}
+
+priv fn draw_obstacle(mut fb: [u8], cam: Cam, obs: Obstacle) {
+    let zf = obs.z - obs.depth * 0.5
+    let zb = obs.z + obs.depth * 0.5
+    if zf < 1.05 { return }
+
+    if obs.kind is .RingGate {
+        let hw = CORRIDOR_HALF_W
+        let hh = CORRIDOR_HALF_H
+        let wx0 = std.f32.clamp(obs.x - obs.half_w, -hw, hw)
+        let wx1 = std.f32.clamp(obs.x + obs.half_w, -hw, hw)
+        let wy0 = std.f32.clamp(obs.y - obs.half_h, -hh, hh)
+        let wy1 = std.f32.clamp(obs.y + obs.half_h, -hh, hh)
+
+        if wy1 < hh - 0.08 {
+            draw_3d_structure(mut fb, cam, -hw, wy1, hw, hh, zf, zb, 78, 72, 82, 136, 120, 120)
+        }
+        if wy0 > -hh + 0.08 {
+            draw_3d_structure(mut fb, cam, -hw, -hh, hw, wy0, zf, zb, 74, 68, 78, 130, 116, 116)
+        }
+        if wx0 > -hw + 0.08 {
+            draw_3d_structure(mut fb, cam, -hw, wy0, wx0, wy1, zf, zb, 76, 70, 80, 132, 118, 118)
+        }
+        if wx1 < hw - 0.08 {
+            draw_3d_structure(mut fb, cam, wx1, wy0, hw, wy1, zf, zb, 76, 70, 80, 132, 118, 118)
+        }
+
+        let sx0 = proj_x(cam, wx0, zf).to_i32()
+        let sx1 = proj_x(cam, wx1, zf).to_i32()
+        let sy0 = proj_y(cam, wy1, zf).to_i32()
+        let sy1 = proj_y(cam, wy0, zf).to_i32()
+        let thick = if zf < 22.0 { 4 } else { 2 }
+        draw_rect_outline(mut fb, sx0, sy0, sx1, sy1, thick, 255u8, 214u8, 132u8, 225)
+        return
+    }
+
+    let x0 = obs.x - obs.half_w
+    let x1 = obs.x + obs.half_w
+    let y0 = obs.y - obs.half_h
+    let y1 = obs.y + obs.half_h
+
+    match obs.kind {
+        .TopBeam | .BottomBeam => {
+            draw_3d_structure(mut fb, cam, x0, y0, x1, y1, zf, zb, 86, 76, 80, 192, 118, 96)
+        }
+        .LeftWall | .RightWall => {
+            draw_3d_structure(mut fb, cam, x0, y0, x1, y1, zf, zb, 92, 66, 70, 184, 112, 98)
+        }
+        .CenterPillar => {
+            draw_3d_structure(mut fb, cam, x0, y0, x1, y1, zf, zb, 68, 70, 82, 220, 144, 100)
+        }
+        .MovingPiston => {
+            draw_3d_structure(mut fb, cam, x0, y0, x1, y1, zf, zb, 96, 74, 58, 246, 188, 74)
+        }
+        .RingGate => {}
+    }
+}
+
+/// Renders Blood Packs (sculpted crimson IV blood bags with white hospital `+` label & ports)
+/// and rare Med Kits (ivory/gold medical supply cases with handle & crimson hospital `+`).
+priv fn draw_medkit(mut fb: [u8], cam: Cam, mk: MedKit, sim_time: f32) {
+    if mk.z < 1.2 { return }
+    let bob_y = mk.y + std.f32.sin(mk.bob_phase) * 0.16
+    let cx = proj_x(cam, mk.x, mk.z).to_i32()
+    let cy = proj_y(cam, bob_y, mk.z).to_i32()
+
+    let base_rad = (0.44 / mk.z) * cam.focal
+    let rad = std.f32.clamp(base_rad, 6.0, 84.0).to_i32()
+
+    let floor_y = proj_y(cam, -CORRIDOR_HALF_H, mk.z).to_i32()
+    let sh_rx = std.f32.max(rad.to_f32() * 0.9, 5.0).to_i32()
+    let sh_ry = std.f32.max(rad.to_f32() * 0.28, 3.0).to_i32()
+    fill_ellipse(mut fb, cx, floor_y, sh_rx, sh_ry, 22u8, 16u8, 22u8, 110)
+
+    let pulse = 1.0 + 0.10 * std.f32.sin(sim_time * 5.2 + mk.bob_phase)
+    let glow_r = (rad.to_f32() * 1.75 * pulse).to_i32()
+    let spin_cos = std.f32.abs(std.f32.cos(mk.spin))
+
+    if mk.golden {
+        // Rare Tactical Med Kit Case (gold-amber aura, ivory case, handle, bold red +)
+        add_glow_disc(mut fb, cx, cy, glow_r, 255u8, 200u8, 86u8, 100)
+        let hw = std.f32.max(rad.to_f32() * (0.55 + 0.50 * spin_cos), 5.0).to_i32()
+        let hh = (rad.to_f32() * 0.72).to_i32()
+        let side_w = std.f32.max(rad.to_f32() * (1.0 - spin_cos) * 0.42, 3.0).to_i32()
+        // Top carry handle
+        let handle_w = std.f32.max(hw.to_f32() * 0.42, 3.0).to_i32()
+        let handle_h = std.f32.max(rad.to_f32() * 0.22, 2.0).to_i32()
+        draw_rect_outline(mut fb, cx - handle_w, cy - hh - handle_h, cx + handle_w, cy - hh + 1, 2, 238u8, 182u8, 68u8, 245)
+        fill_rect(mut fb, cx + hw, cy - hh, cx + hw + side_w, cy + hh, 202u8, 168u8, 102u8, 255)
+        fill_rect(mut fb, cx - hw, cy - hh, cx + hw, cy + hh, 248u8, 242u8, 224u8, 255)
+        draw_rect_outline(mut fb, cx - hw, cy - hh, cx + hw, cy + hh, 2, 232u8, 174u8, 62u8, 240)
+        let arm_w = std.f32.max(hw.to_f32() * 0.52, 3.0).to_i32()
+        let arm_h = std.f32.max(hh.to_f32() * 0.58, 3.0).to_i32()
+        let bar_t = std.f32.max(rad.to_f32() * 0.20, 2.0).to_i32()
+        fill_rect(mut fb, cx - arm_w, cy - bar_t, cx + arm_w, cy + bar_t, 214u8, 24u8, 42u8, 255)
+        fill_rect(mut fb, cx - bar_t, cy - arm_h, cx + bar_t, cy + arm_h, 214u8, 24u8, 42u8, 255)
+    } else {
+        // Standard IV Blood Pack (tapered crimson bag, translucent vinyl rim, IV ports, white hospital + label)
+        add_glow_disc(mut fb, cx, cy, glow_r, 235u8, 52u8, 72u8, 82)
+        let hw = std.f32.max(rad.to_f32() * (0.40 + 0.36 * spin_cos), 4.0).to_i32()
+        let hh = (rad.to_f32() * 0.96).to_i32()
+        let rim = std.f32.max(rad.to_f32() * 0.11, 2.0).to_i32()
+        // Top hanger tab & bottom IV drip ports
+        let tab_w = std.f32.max(hw.to_f32() * 0.38, 2.0).to_i32()
+        let tab_h = std.f32.max(rad.to_f32() * 0.18, 2.0).to_i32()
+        fill_rect(mut fb, cx - tab_w, cy - hh - tab_h, cx + tab_w, cy - hh, 224u8, 214u8, 218u8, 230)
+        let port_dx = std.f32.max(hw.to_f32() * 0.36, 2.0).to_i32()
+        let port_h = std.f32.max(rad.to_f32() * 0.24, 3.0).to_i32()
+        fill_rect(mut fb, cx - port_dx - 1, cy + hh, cx - port_dx + 2, cy + hh + port_h, 210u8, 200u8, 206u8, 235)
+        fill_rect(mut fb, cx + port_dx - 2, cy + hh, cx + port_dx + 1, cy + hh + port_h, 190u8, 22u8, 42u8, 240)
+        // Clear vinyl outer pouch + rich crimson blood fill
+        fill_rect(mut fb, cx - hw, cy - hh, cx + hw, cy + hh, 226u8, 214u8, 218u8, 230)
+        fill_rect(mut fb, cx - hw + rim, cy - hh + rim, cx + hw - rim, cy + hh - rim, 178u8, 16u8, 34u8, 255)
+        fill_rect(mut fb, cx - hw + rim, cy - hh + rim, cx + hw - rim, cy - (hh / 3), 214u8, 38u8, 54u8, 225)
+        // White hospital label patch + crimson hospital cross (+)
+        let lw = std.f32.max(hw.to_f32() * 0.64, 3.0).to_i32()
+        let lh = std.f32.max(hh.to_f32() * 0.48, 3.0).to_i32()
+        fill_rect(mut fb, cx - lw, cy - lh, cx + lw, cy + lh, 246u8, 242u8, 236u8, 255)
+        let arm_w = std.f32.max(lw.to_f32() * 0.66, 2.0).to_i32()
+        let arm_h = std.f32.max(lh.to_f32() * 0.66, 2.0).to_i32()
+        let bar_t = std.f32.max(rad.to_f32() * 0.14, 1.0).to_i32()
+        fill_rect(mut fb, cx - arm_w, cy - bar_t, cx + arm_w, cy + bar_t, 206u8, 22u8, 40u8, 255)
+        fill_rect(mut fb, cx - bar_t, cy - arm_h, cx + bar_t, cy + arm_h, 206u8, 22u8, 40u8, 255)
+    }
+}
+
+/// Renders all `@derive(std.SoA)` 3D Phoenix fire plumes, blackbody glowing embers,
+/// superheated plasma trails, blood droplets, ash, and stress swarm!
+priv fn draw_particles(mut fb: [u8], cam: Cam, s: GameState, foreground: bool) {
+    let pv = s.particles.view_of()
+    for i in 0..MAX_PARTICLES {
+        let life = pv.life[i]
+        if life <= 0.0 { continue }
+        let z = pv.z[i]
+        if z < 0.85 || z > SPAWN_Z { continue }
+        if foreground {
+            if z >= BIRD_Z { continue }
+        } else {
+            if z < BIRD_Z { continue }
+        }
+
+        let sx = proj_x(cam, pv.x[i], z).to_i32()
+        let sy = proj_y(cam, pv.y[i], z).to_i32()
+        if sx < -20 || sx >= W_I32 + 20 || sy < -20 || sy >= H_I32 + 20 { continue }
+
+        let kind = pv.kind[i]
+        let inv_z = std.f32.clamp(16.0 / z, 0.32, 3.2)
+        let rad = std.f32.clamp(pv.size[i] * inv_z, 1.0, 6.0).to_i32()
+
+        if kind == PARTICLE_STAR {
+            let fade = std.f32.clamp(1.0 - z / SPAWN_Z, 0.12, 1.0)
+            let alpha = (fade * 115.0).to_i32()
+            fill_rect(mut fb, sx, sy, sx + rad, sy + 1, 245u8, 212u8, 186u8, alpha)
+        } else if kind == PARTICLE_FLAME {
+            // Subtle, refined flame wisps (NO blobby fireballs!)
+            let ratio = std.f32.clamp(life / pv.max_life[i], 0.0, 1.0)
+            let glow_r = std.f32.clamp(rad.to_f32() * (0.9 + ratio * 0.65), 2.0, 8.0).to_i32()
+            if ratio > 0.65 {
+                add_glow_disc(mut fb, sx, sy, glow_r, 255u8, 184u8, 72u8, (ratio * 115.0).to_i32())
+                fill_circle(mut fb, sx, sy, 1, 255u8, 242u8, 195u8, (ratio * 190.0).to_i32())
+            } else if ratio > 0.32 {
+                add_glow_disc(mut fb, sx, sy, glow_r, 245u8, 96u8, 28u8, (ratio * 125.0).to_i32())
+            } else {
+                add_glow_disc(mut fb, sx, sy, glow_r, 178u8, 24u8, 20u8, (ratio * 135.0).to_i32())
+            }
+        } else if kind == PARTICLE_EMBER {
+            // Razor-crisp fine molten gold sparks with delicate 2px motion streak!
+            let ratio = std.f32.clamp(life / pv.max_life[i], 0.0, 1.0)
+            let halo_r = if rad > 3 { 4 } else { rad + 1 }
+            add_glow_disc(mut fb, sx, sy, halo_r, 255u8, 128u8, 28u8, (ratio * 125.0).to_i32())
+            let core_a = (ratio * 245.0).to_i32()
+            blend_px(mut fb, sx, sy, 255u8, 242u8, 182u8, core_a)
+            blend_px(mut fb, sx + 1, sy, 255u8, 198u8, 102u8, (core_a * 3) / 4)
+            blend_px(mut fb, sx, sy + 1, 255u8, 165u8, 68u8, core_a / 2)
+        } else if kind == PARTICLE_PLASMA {
+            // Crisp electric cyan-white plasma sparks during Phase Dash!
+            let ratio = std.f32.clamp(life / pv.max_life[i], 0.0, 1.0)
+            let glow_r = std.f32.clamp(rad.to_f32() * 1.15, 2.0, 7.0).to_i32()
+            add_glow_disc(mut fb, sx, sy, glow_r, 72u8, 208u8, 255u8, (ratio * 135.0).to_i32())
+            blend_px(mut fb, sx, sy, 232u8, 252u8, 255u8, (ratio * 245.0).to_i32())
+        } else if kind == PARTICLE_BLOOD {
+            let ratio = std.f32.clamp(life / pv.max_life[i], 0.0, 1.0)
+            let alpha = (ratio * 250.0).to_i32()
+            fill_circle(mut fb, sx, sy - rad, rad, 118u8, 10u8, 20u8, alpha / 2)
+            fill_circle(mut fb, sx, sy, rad + 1, 152u8, 14u8, 26u8, (alpha * 4) / 5)
+            fill_circle(mut fb, sx, sy, rad, 218u8, 26u8, 44u8, alpha)
+            put_px(mut fb, sx - 1, sy - 1, 255u8, 155u8, 165u8)
+        } else if kind == PARTICLE_ASH {
+            let ratio = std.f32.clamp(life / pv.max_life[i], 0.0, 1.0)
+            fill_circle(mut fb, sx, sy, if rad > 3 { 3 } else { rad }, 46u8, 38u8, 42u8, (ratio * 210.0).to_i32())
+        } else if kind == PARTICLE_HEAL {
+            let ratio = std.f32.clamp(life / pv.max_life[i], 0.0, 1.0)
+            add_glow_disc(mut fb, sx, sy, rad + 2, 72u8, 255u8, 196u8, (ratio * 210.0).to_i32())
+            fill_circle(mut fb, sx, sy, if rad > 2 { 2 } else { 1 }, 235u8, 255u8, 245u8, (ratio * 240.0).to_i32())
+        } else {
+            let ratio = std.f32.clamp(life / pv.max_life[i], 0.0, 1.0)
+            add_glow_disc(mut fb, sx, sy, rad + 2, 255u8, 208u8, 92u8, (ratio * 215.0).to_i32())
+        }
+    }
+
+    if !foreground {
+        let sn: u64 = std.num.min(s.stress_active_count.to_u64(), MAX_STRESS_PARTICLES)
+        if sn > 0 {
+            let sv = s.stress_particles.view_of()
+            for i in 0..sn {
+                let z = sv.z[i]
+                if z < 1.4 || z > SPAWN_Z { continue }
+                let sx = proj_x(cam, sv.x[i], z).to_i32()
+                let sy = proj_y(cam, sv.y[i], z).to_i32()
+                if sx >= 0 && sx < W_I32 - 2 && sy >= 0 && sy < H_I32 - 1 {
+                    let fade = std.f32.clamp(1.0 - z / SPAWN_Z, 0.2, 1.0)
+                    let r = (255.0 * fade).to_u8()
+                    let g = (155.0 * fade).to_u8()
+                    let b = (65.0 * fade).to_u8()
+                    put_px(mut fb, sx, sy, r, g, b)
+                    put_px(mut fb, sx + 1, sy, r, g, b)
+                }
+            }
+        }
+    }
+}
+
+@inline(always)
+priv fn bird_pt(cam: Cam, bx: f32, by: f32, bz: f32, lx: f32, ly: f32, cos_r: f32, sin_r: f32) -> (f32, f32) {
+    let rx = lx * cos_r - ly * sin_r
+    let ry = lx * sin_r + ly * cos_r
+    (proj_x(cam, bx + rx, bz), proj_y(cam, by + ry, bz))
+}
+
+/// Renders the HD Third-Person 3D Crimson-Gold PHOENIX seen from behind!
+/// Includes layered scarlet/amber/gold feathers, 4 individual fanned primary feather
+/// blades per wing, crested crown head, 3 waving long phoenix tail plumes,
+/// additive incandescent wingtip glow, and soft ground shadow!
+priv fn draw_phoenix_third_person(mut fb: [u8], cam: Cam, s: GameState) {
+    let bx = s.bird.x
+    let by = s.bird.y
+    let bz = BIRD_Z
+
+    // 1. Soft elliptical shadow cast onto valley floor
+    let sh_x = proj_x(cam, bx, bz).to_i32()
+    let sh_y = proj_y(cam, -CORRIDOR_HALF_H + 0.04, bz).to_i32()
+    let height_norm = std.f32.clamp((by + CORRIDOR_HALF_H) / (2.0 * CORRIDOR_HALF_H), 0.0, 1.0)
+    let sh_rx = (72.0 - height_norm * 32.0).to_i32()
+    let sh_ry = (15.0 - height_norm * 7.0).to_i32()
+    let sh_alpha = (135.0 - height_norm * 65.0).to_i32()
+    fill_ellipse(mut fb, sh_x, sh_y, sh_rx, sh_ry, 18u8, 12u8, 18u8, sh_alpha)
+
+    // 2. Subtle flight-vector aim ring ahead
+    let aim_x = proj_x(cam, bx, bz + 14.0).to_i32()
+    let aim_y = proj_y(cam, by, bz + 14.0).to_i32()
+    draw_ring(mut fb, aim_x, aim_y, 9, 1, 255u8, 226u8, 185u8, 72)
+
+    let (sin_r, cos_r) = std.f32.sin_cos(s.bird.roll)
+    let amp = 0.24 + s.bird.flap_pulse * 0.22
+    let inner_flap = std.f32.sin(s.bird.wing_phase) * amp
+    let outer_flap = std.f32.sin(s.bird.wing_phase - 0.55) * (amp * 1.48)
+    let span_fold = 1.0 - std.f32.max(0.0, inner_flap) * 0.34
+    let pitch_off = s.bird.pitch * 0.28
+    let head_yaw = std.f32.clamp(s.bird.vx * 0.025, -0.10, 0.10)
+
+    let phasing = s.bird.phase_timer > 0.0
+    let bleeding = s.bird.is_bleeding
+    let healed = s.bird.heal_flash > 0.35
+
+    // Phoenix plumage palette:
+    // Healthy = radiant crimson scarlet + fiery orange + molten gold primary tips!
+    // Bleeding = dimmed smoldering crimson-ash!
+    // Phasing = incandescent plasma cyan-white!
+    let core_r: u8 = if phasing { 110u8 } else if healed { 145u8 } else if bleeding { 132u8 } else { 188u8 }
+    let core_g: u8 = if phasing { 225u8 } else if healed { 245u8 } else if bleeding { 26u8 } else { 36u8 }
+    let core_b: u8 = if phasing { 255u8 } else if healed { 205u8 } else if bleeding { 32u8 } else { 34u8 }
+
+    let fire_r: u8 = if phasing { 165u8 } else if healed { 195u8 } else if bleeding { 165u8 } else { 246u8 }
+    let fire_g: u8 = if phasing { 245u8 } else if healed { 255u8 } else if bleeding { 58u8 } else { 118u8 }
+    let fire_b: u8 = if phasing { 255u8 } else if healed { 220u8 } else if bleeding { 42u8 } else { 34u8 }
+
+    let gold_r: u8 = if phasing { 225u8 } else if bleeding { 145u8 } else { 255u8 }
+    let gold_g: u8 = if phasing { 252u8 } else if bleeding { 72u8 } else { 208u8 }
+    let gold_b: u8 = if phasing { 255u8 } else if bleeding { 52u8 } else { 78u8 }
+
+    let deep_r: u8 = if phasing { 48u8 } else { 98u8 }
+    let deep_g: u8 = if phasing { 128u8 } else { 18u8 }
+    let deep_b: u8 = if phasing { 172u8 } else { 24u8 }
+
+    let alpha: i32 = if phasing { 200 } else if s.bird.invuln_timer > 0.0 && ((s.total_frames / 3) % 2 == 0) { 170 } else { 255 }
+
+    // 3. Subtle warm atmospheric Phoenix rim glow (restrained, never obscures feather crispness!)
+    let (aura_x, aura_y) = bird_pt(cam, bx, by, bz, 0.0, 0.0, cos_r, sin_r)
+    if phasing {
+        add_glow_disc(mut fb, aura_x.to_i32(), aura_y.to_i32(), 54, 72u8, 215u8, 255u8, 65)
+    } else if !bleeding {
+        add_glow_disc(mut fb, aura_x.to_i32(), aura_y.to_i32(), 50, 245u8, 112u8, 36u8, 38)
+    }
+
+    // 4. Crested Phoenix Head, Sculpted Golden Crown & Curved Beak (bz + 0.44)
+    let (hd_x, hd_y) = bird_pt(cam, bx, by, bz + 0.44, head_yaw, 0.17 + pitch_off, cos_r, sin_r)
+    let (bk_x, bk_y) = bird_pt(cam, bx, by, bz + 0.76, head_yaw * 1.4, 0.12 + pitch_off * 1.25, cos_r, sin_r)
+    let (hl_x, hl_y) = bird_pt(cam, bx, by, bz + 0.42, head_yaw - 0.065, 0.13 + pitch_off, cos_r, sin_r)
+    let (hr_x, hr_y) = bird_pt(cam, bx, by, bz + 0.42, head_yaw + 0.065, 0.13 + pitch_off, cos_r, sin_r)
+    fill_tri(mut fb, hl_x, hl_y, hr_x, hr_y, bk_x, bk_y, 245u8, 194u8, 82u8, alpha)
+    fill_ellipse(mut fb, hd_x.to_i32(), hd_y.to_i32() + 1, 14, 12, deep_r, deep_g, deep_b, alpha)
+    fill_ellipse(mut fb, hd_x.to_i32(), hd_y.to_i32() - 1, 13, 11, core_r, core_g, core_b, alpha)
+    fill_ellipse(mut fb, hd_x.to_i32() - 2, hd_y.to_i32() - 4, 8, 5, fire_r, fire_g, fire_b, (alpha * 4) / 5)
+
+    // 3 crisp tapered golden-crimson Phoenix Crown Plumes
+    let cr_wave = std.f32.sin(s.sim_time * 10.5) * 0.035
+    let (c_base_x, c_base_y) = bird_pt(cam, bx, by, bz + 0.40, head_yaw, 0.24 + pitch_off, cos_r, sin_r)
+    let (c1_x, c1_y) = bird_pt(cam, bx, by, bz + 0.14, head_yaw - 0.11, 0.37 + pitch_off + cr_wave, cos_r, sin_r)
+    let (c2_x, c2_y) = bird_pt(cam, bx, by, bz + 0.08, head_yaw, 0.44 + pitch_off - cr_wave, cos_r, sin_r)
+    let (c3_x, c3_y) = bird_pt(cam, bx, by, bz + 0.14, head_yaw + 0.11, 0.37 + pitch_off + cr_wave, cos_r, sin_r)
+    draw_line(mut fb, c_base_x.to_i32(), c_base_y.to_i32(), c1_x.to_i32(), c1_y.to_i32(), gold_r, gold_g, gold_b, alpha)
+    draw_line(mut fb, c_base_x.to_i32(), c_base_y.to_i32(), c2_x.to_i32(), c2_y.to_i32(), gold_r, gold_g, gold_b, alpha)
+    draw_line(mut fb, c_base_x.to_i32(), c_base_y.to_i32(), c3_x.to_i32(), c3_y.to_i32(), gold_r, gold_g, gold_b, alpha)
+    fill_circle(mut fb, c2_x.to_i32(), c2_y.to_i32(), 2, gold_r, gold_g, gold_b, alpha)
+
+    // 5. High-Definition Layered 6-Feather Phoenix Wings!
+    let (l_sh_x, l_sh_y) = bird_pt(cam, bx, by, bz + 0.24, -0.14, 0.08, cos_r, sin_r)
+    let (l_wr_x, l_wr_y) = bird_pt(cam, bx, by, bz + 0.26, -0.60 * span_fold, 0.15 + inner_flap, cos_r, sin_r)
+    let (l_sec_x, l_sec_y) = bird_pt(cam, bx, by, bz - 0.36, -0.52 * span_fold, -0.12 + inner_flap * 0.55, cos_r, sin_r)
+    let (l_bk_x, l_bk_y) = bird_pt(cam, bx, by, bz - 0.28, -0.14, -0.09, cos_r, sin_r)
+
+    // Inner wing dark underside + scarlet-orange upper covert layers
+    fill_tri(mut fb, l_sh_x, l_sh_y, l_sec_x, l_sec_y, l_bk_x, l_bk_y, deep_r, deep_g, deep_b, alpha)
+    fill_tri(mut fb, l_sh_x, l_sh_y, l_wr_x, l_wr_y, l_sec_x, l_sec_y, fire_r, fire_g, fire_b, alpha)
+    draw_line(mut fb, l_sh_x.to_i32(), l_sh_y.to_i32(), l_sec_x.to_i32(), l_sec_y.to_i32(), deep_r, deep_g, deep_b, 180)
+
+    // 6 crisp individually sculpted outer Phoenix Primary Feather Blades (Left Wing)!
+    for f in 0..6i32 {
+        let frac = f.to_f32() / 5.0
+        let f_span = (1.24 - frac * 0.44) * span_fold
+        let f_z = 0.10 - frac * 0.46
+        let f_y = (0.09 - frac * 0.20) + outer_flap * (1.0 - frac * 0.26)
+        let (tip_x, tip_y) = bird_pt(cam, bx, by, bz + f_z, -f_span, f_y, cos_r, sin_r)
+        let (mid_x, mid_y) = bird_pt(cam, bx, by, bz + f_z + 0.10, -f_span * 0.66, f_y + 0.045, cos_r, sin_r)
+        let (tr_x, tr_y) = bird_pt(cam, bx, by, bz + f_z - 0.10, -f_span * 0.64, f_y - 0.045, cos_r, sin_r)
+        let fr_c = if f < 2 { gold_r } else if f < 4 { fire_r } else { core_r }
+        let fg_c = if f < 2 { gold_g } else if f < 4 { fire_g } else { core_g }
+        let fb_c = if f < 2 { gold_b } else if f < 4 { fire_b } else { core_b }
+        fill_tri(mut fb, l_wr_x, l_wr_y, mid_x, mid_y, tr_x, tr_y, core_r, core_g, core_b, alpha)
+        fill_tri(mut fb, mid_x, mid_y, tip_x, tip_y, tr_x, tr_y, fr_c, fg_c, fb_c, alpha)
+        // Sharp feather shaft quill + dark separation edge for crisp HD definition!
+        draw_line(mut fb, l_wr_x.to_i32(), l_wr_y.to_i32(), tip_x.to_i32(), tip_y.to_i32(), gold_r, gold_g, gold_b, (alpha * 3) / 4)
+        draw_line(mut fb, tr_x.to_i32(), tr_y.to_i32(), tip_x.to_i32(), tip_y.to_i32(), deep_r, deep_g, deep_b, 175)
+        if f == 0 && !bleeding {
+            add_glow_disc(mut fb, tip_x.to_i32(), tip_y.to_i32(), 7, gold_r, gold_g, gold_b, 60)
+        }
+    }
+    draw_line(mut fb, l_sh_x.to_i32(), l_sh_y.to_i32(), l_wr_x.to_i32(), l_wr_y.to_i32(), 255u8, 238u8, 186u8, alpha)
+
+    let (r_sh_x, r_sh_y) = bird_pt(cam, bx, by, bz + 0.24, 0.14, 0.08, cos_r, sin_r)
+    let (r_wr_x, r_wr_y) = bird_pt(cam, bx, by, bz + 0.26, 0.60 * span_fold, 0.15 + inner_flap, cos_r, sin_r)
+    let (r_sec_x, r_sec_y) = bird_pt(cam, bx, by, bz - 0.36, 0.52 * span_fold, -0.12 + inner_flap * 0.55, cos_r, sin_r)
+    let (r_bk_x, r_bk_y) = bird_pt(cam, bx, by, bz - 0.28, 0.14, -0.09, cos_r, sin_r)
+
+    fill_tri(mut fb, r_sh_x, r_sh_y, r_sec_x, r_sec_y, r_bk_x, r_bk_y, deep_r, deep_g, deep_b, alpha)
+    fill_tri(mut fb, r_sh_x, r_sh_y, r_wr_x, r_wr_y, r_sec_x, r_sec_y, core_r, core_g, core_b, alpha)
+    draw_line(mut fb, r_sh_x.to_i32(), r_sh_y.to_i32(), r_sec_x.to_i32(), r_sec_y.to_i32(), deep_r, deep_g, deep_b, 180)
+
+    // 6 crisp individually sculpted outer Phoenix Primary Feather Blades (Right Wing)!
+    for f in 0..6i32 {
+        let frac = f.to_f32() / 5.0
+        let f_span = (1.24 - frac * 0.44) * span_fold
+        let f_z = 0.10 - frac * 0.46
+        let f_y = (0.09 - frac * 0.20) + outer_flap * (1.0 - frac * 0.26)
+        let (tip_x, tip_y) = bird_pt(cam, bx, by, bz + f_z, f_span, f_y, cos_r, sin_r)
+        let (mid_x, mid_y) = bird_pt(cam, bx, by, bz + f_z + 0.10, f_span * 0.66, f_y + 0.045, cos_r, sin_r)
+        let (tr_x, tr_y) = bird_pt(cam, bx, by, bz + f_z - 0.10, f_span * 0.64, f_y - 0.045, cos_r, sin_r)
+        let fr_c = if f < 2 { gold_r } else if f < 4 { fire_r } else { core_r }
+        let fg_c = if f < 2 { gold_g } else if f < 4 { fire_g } else { core_g }
+        let fb_c = if f < 2 { gold_b } else if f < 4 { fire_b } else { core_b }
+        fill_tri(mut fb, r_wr_x, r_wr_y, mid_x, mid_y, tr_x, tr_y, deep_r, deep_g, deep_b, alpha)
+        fill_tri(mut fb, mid_x, mid_y, tip_x, tip_y, tr_x, tr_y, fr_c, fg_c, fb_c, alpha)
+        draw_line(mut fb, r_wr_x.to_i32(), r_wr_y.to_i32(), tip_x.to_i32(), tip_y.to_i32(), gold_r, gold_g, gold_b, (alpha * 3) / 4)
+        draw_line(mut fb, tr_x.to_i32(), tr_y.to_i32(), tip_x.to_i32(), tip_y.to_i32(), deep_r, deep_g, deep_b, 175)
+        if f == 0 && !bleeding {
+            add_glow_disc(mut fb, tip_x.to_i32(), tip_y.to_i32(), 7, gold_r, gold_g, gold_b, 60)
+        }
+    }
+    draw_line(mut fb, r_sh_x.to_i32(), r_sh_y.to_i32(), r_wr_x.to_i32(), r_wr_y.to_i32(), fire_r, fire_g, fire_b, alpha)
+
+    // 6. Sculpted Feathered Phoenix Fuselage (sharp dorsal mantle & layered shading)
+    let (bd_x, bd_y) = bird_pt(cam, bx, by, bz - 0.02, 0.0, 0.01, cos_r, sin_r)
+    fill_ellipse(mut fb, bd_x.to_i32(), bd_y.to_i32() + 5, 20, 14, deep_r, deep_g, deep_b, alpha)
+    fill_ellipse(mut fb, bd_x.to_i32(), bd_y.to_i32() - 1, 18, 12, core_r, core_g, core_b, alpha)
+    fill_ellipse(mut fb, bd_x.to_i32() - 3, bd_y.to_i32() - 5, 11, 6, fire_r, fire_g, fire_b, (alpha * 4) / 5)
+    // Crisp golden mantle V-feather accent along the upper back
+    let (m_top_x, m_top_y) = bird_pt(cam, bx, by, bz + 0.16, 0.0, 0.09, cos_r, sin_r)
+    let (m_l_x, m_l_y) = bird_pt(cam, bx, by, bz - 0.14, -0.10, -0.02, cos_r, sin_r)
+    let (m_r_x, m_r_y) = bird_pt(cam, bx, by, bz - 0.14, 0.10, -0.02, cos_r, sin_r)
+    draw_line(mut fb, m_top_x.to_i32(), m_top_y.to_i32(), m_l_x.to_i32(), m_l_y.to_i32(), gold_r, gold_g, gold_b, 170)
+    draw_line(mut fb, m_top_x.to_i32(), m_top_y.to_i32(), m_r_x.to_i32(), m_r_y.to_i32(), gold_r, gold_g, gold_b, 170)
+
+    // 7. Three Crisp Flowing Phoenix Tail Plumes with Subtle Golden Eye-Feathers!
+    let spread = 1.0 + s.bird.flap_pulse * 0.28
+    for pl in 0..3i32 {
+        let side = (pl - 1).to_f32()
+        let wave1 = std.f32.sin(s.sim_time * 9.2 + side * 1.4) * 0.08
+        let wave2 = std.f32.sin(s.sim_time * 9.2 + side * 1.4 - 1.1) * 0.14
+        let len_z: f32 = if pl == 1 { 1.15 } else { 0.88 }
+        let (p0_x, p0_y) = bird_pt(cam, bx, by, bz - 0.18, side * 0.07, -0.04, cos_r, sin_r)
+        let (p1_x, p1_y) = bird_pt(cam, bx, by, bz - 0.18 - len_z * 0.45, side * 0.22 * spread + wave1, -0.10 - pitch_off * 0.35, cos_r, sin_r)
+        let (p2_x, p2_y) = bird_pt(cam, bx, by, bz - 0.18 - len_z, side * 0.36 * spread + wave2, -0.16 - pitch_off * 0.55, cos_r, sin_r)
+        let (p1l_x, p1l_y) = bird_pt(cam, bx, by, bz - 0.18 - len_z * 0.45, side * 0.22 * spread + wave1 - 0.035, -0.10 - pitch_off * 0.35, cos_r, sin_r)
+        let (p1r_x, p1r_y) = bird_pt(cam, bx, by, bz - 0.18 - len_z * 0.45, side * 0.22 * spread + wave1 + 0.035, -0.10 - pitch_off * 0.35, cos_r, sin_r)
+
+        fill_tri(mut fb, p0_x, p0_y, p1l_x, p1l_y, p1r_x, p1r_y, core_r, core_g, core_b, alpha)
+        fill_tri(mut fb, p1l_x, p1l_y, p2_x, p2_y, p1r_x, p1r_y, fire_r, fire_g, fire_b, alpha)
+        draw_line(mut fb, p0_x.to_i32(), p0_y.to_i32(), p1_x.to_i32(), p1_y.to_i32(), gold_r, gold_g, gold_b, 170)
+        draw_line(mut fb, p1_x.to_i32(), p1_y.to_i32(), p2_x.to_i32(), p2_y.to_i32(), gold_r, gold_g, gold_b, 195)
+        if !bleeding {
+            add_glow_disc(mut fb, p2_x.to_i32(), p2_y.to_i32(), 6, gold_r, gold_g, gold_b, 95)
+            fill_circle(mut fb, p2_x.to_i32(), p2_y.to_i32(), 2, 255u8, 244u8, 198u8, alpha)
+        }
+    }
+}
+
+priv fn draw_screen_fx(mut fb: [u8], s: GameState) {
+    if s.bird.is_bleeding || s.bird.hurt_flash > 0.05 {
+        let pulse = 0.5 + 0.5 * std.f32.sin(s.sim_time * 6.8)
+        let low_hp = std.f32.clamp((100.0 - s.bird.vitality) / 100.0, 0.18, 1.0)
+        let strength = std.f32.max(
+            if s.bird.is_bleeding { pulse * low_hp * 0.72 } else { 0.0 },
+            s.bird.hurt_flash * 0.80
+        )
+        let border = (32.0 + strength * 40.0).to_i32()
+        let max_a = (strength * 135.0).to_i32()
+        for band in 0..4i32 {
+            let inset = band * (border / 4)
+            let thickness = border / 4 + 1
+            let a = (max_a * (4 - band)) / 4
+            fill_rect(mut fb, inset, inset, W_I32 - inset, inset + thickness, 168u8, 12u8, 24u8, a)
+            fill_rect(mut fb, inset, H_I32 - inset - thickness, W_I32 - inset, H_I32 - inset, 168u8, 12u8, 24u8, a)
+            fill_rect(mut fb, inset, inset + thickness, inset + thickness, H_I32 - inset - thickness, 168u8, 12u8, 24u8, a)
+            fill_rect(mut fb, W_I32 - inset - thickness, inset + thickness, W_I32 - inset, H_I32 - inset - thickness, 168u8, 12u8, 24u8, a)
+        }
+    }
+
+    if s.bird.heal_flash > 0.05 {
+        let a = (s.bird.heal_flash * 95.0).to_i32()
+        draw_rect_outline(mut fb, 0, 0, W_I32, H_I32, 10, 120u8, 240u8, 195u8, a)
+    }
+
+    if s.bird.dilate_active {
+        draw_rect_outline(mut fb, 0, 0, W_I32, H_I32, 5, 130u8, 215u8, 255u8, 95)
+    }
+}
+
+pub fn render_frame(mut s: GameState, mut fb: [u8]) {
+    if fb.len() < FB_BYTES { return }
+
+    let shake_x = if s.shake > 0.01 { std.f32.sin(s.sim_time * 62.0) * s.shake * 0.16 } else { 0.0 }
+    let shake_y = if s.shake > 0.01 { std.f32.cos(s.sim_time * 74.0) * s.shake * 0.12 } else { 0.0 }
+
+    let cam = Cam {
+        x: s.bird.x * 0.48 + shake_x
+        y: s.bird.y * 0.42 + 0.34 + shake_y
+        focal: 584.0 - s.fov_boost * 66.0
+        horizon_y: 332.0 + s.bird.y * 12.0
+    }
+
+    // 1. HD sunset sky dome, additive solar bloom, mountain ridges & valley floor
+    draw_world_environment(mut fb, cam, s)
+
+    // 2. Painter-sort obstacles & Med Kits back-to-front in place
+    let count: u64 = 0
+    for i in 0..s.obstacles.len() {
+        if s.obstacles[i].active && s.obstacles[i].z > 1.0 {
+            s.draw_order[count] = DrawSlot { z: s.obstacles[i].z, slot_kind: 0, index: i.to_u32() }
+            count += 1
+        }
+    }
+    for i in 0..s.medkits.len() {
+        if s.medkits[i].active && s.medkits[i].z > 1.0 {
+            s.draw_order[count] = DrawSlot { z: s.medkits[i].z, slot_kind: 1, index: i.to_u32() }
+            count += 1
+        }
+    }
+
+    if count > 1 {
+        for i in 1..count {
+            let key = s.draw_order[i]
+            let j: u64 = i
+            while j > 0 && s.draw_order[j - 1].z < key.z {
+                s.draw_order[j] = s.draw_order[j - 1]
+                j -= 1
+            }
+            s.draw_order[j] = key
+        }
+    }
+
+    // 3. Draw far obstacles & Med Kits
+    let split: u64 = 0
+    while split < count && s.draw_order[split].z >= BIRD_Z {
+        let slot = s.draw_order[split]
+        if slot.slot_kind == 0 {
+            draw_obstacle(mut fb, cam, s.obstacles[slot.index.to_u64()])
+        } else {
+            draw_medkit(mut fb, cam, s.medkits[slot.index.to_u64()], s.sim_time)
+        }
+        split += 1
+    }
+
+    // 4. Far atmospheric dust motes / stress swarm
+    draw_particles(mut fb, cam, s, false)
+
+    // 5. Crisp HD Third-Person 3D Crimson-Gold Phoenix!
+    draw_phoenix_third_person(mut fb, cam, s)
+
+    // 6. Foreground 3D Phoenix fire trails, wingtip vortex embers, blood droplets & ash!
+    draw_particles(mut fb, cam, s, true)
+
+    // 7. Objects sweeping past between phoenix and camera
+    while split < count {
+        let slot = s.draw_order[split]
+        if slot.slot_kind == 0 {
+            draw_obstacle(mut fb, cam, s.obstacles[slot.index.to_u64()])
+        } else {
+            draw_medkit(mut fb, cam, s.medkits[slot.index.to_u64()], s.sim_time)
+        }
+        split += 1
+    }
+
+    // 8. Subtle peripheral bleeding & healing feedback
+    draw_screen_fx(mut fb, s)
+}

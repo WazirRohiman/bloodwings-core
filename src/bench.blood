@@ -1,0 +1,37 @@
+namespace blood_lang
+
+pub fn bench_step_frame_60hz(mut b: std.perf.Bencher) -> u64 {
+    let s = init_state(42)
+    reset_run(mut s, 42)
+    let acc: u64 = 0
+    while b.step() {
+        step_frame(mut s, 16.667, INPUT_RIGHT | INPUT_UP, 0)
+        if !(s.mode is .Playing) {
+            reset_run(mut s, 42)
+        }
+        acc = acc.wrapping_add(s.score.to_u64())
+    }
+    acc
+}
+
+pub fn bench_stress_soa_4000(mut b: std.perf.Bencher) -> u64 {
+    let s = init_state(99)
+    let acc: f32 = 0.0
+    while b.step() {
+        acc += step_stress_soa(mut s.stress_particles, 4000, 0.016667, 22.0)
+    }
+    acc.to_u64()
+}
+
+pub fn bench_render_1280x720(mut b: std.perf.Bencher) -> u64 {
+    let s = init_state(123)
+    reset_run(mut s, 123)
+    step_frame(mut s, 16.667, 0, 500)
+    let fb: Vec<u8> = Vec.filled(FB_BYTES, 0u8)
+    let acc: u64 = 0
+    while b.step() {
+        render_frame(mut s, mut fb.view_of_mut())
+        acc = acc.wrapping_add(fb[0].to_u64())
+    }
+    acc
+}

@@ -1,0 +1,43 @@
+namespace blood_lang
+
+/// Typed Effect service for simulation time scaling.
+/// Demonstrates Blood's signature `service` / `layer` / `provide` architecture:
+/// the exact same physics engine runs at 1.0x under `FlightClock.Live`,
+/// 0.42x bullet-time under `FlightClock.SimDilate`, or fixed steps in tests.
+pub service FlightClock {
+    fn time_scale() -> f32
+    fn dilation_active() -> bool
+}
+
+pub layer FlightClock.Live: FlightClock {
+    fn time_scale() -> f32 { 1.0 }
+    fn dilation_active() -> bool { false }
+}
+
+pub layer FlightClock.SimDilate: FlightClock {
+    fn time_scale() -> f32 { 0.42 }
+    fn dilation_active() -> bool { true }
+}
+
+/// Deterministic xorshift64* PRNG using Blood's explicit `@overflow(wrap)` attribute.
+@overflow(wrap)
+pub fn rng_next_u64(mut state: u64) -> u64 {
+    let x: u64 = if state == 0 { 0x9E37_79B9_7F4A_7C15u64 } else { state }
+    x ^= x >> 12
+    x ^= x << 25
+    x ^= x >> 27
+    state = x
+    x * 0x2545_F491_4F6C_DD1Du64
+}
+
+/// Returns a uniform float in [0.0, 1.0).
+pub fn rng_unit(mut state: u64) -> f32 {
+    let r: u64 = rng_next_u64(mut state)
+    let bits: u32 = ((r >> 40) & 0x00FF_FFFFu64).to_u32()
+    bits.to_f32() / 16777216.0
+}
+
+/// Returns a uniform float in [lo, hi].
+pub fn rng_range(mut state: u64, lo: f32, hi: f32) -> f32 {
+    lo + rng_unit(mut state) * (hi - lo)
+}

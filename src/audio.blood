@@ -1,0 +1,85 @@
+namespace blood_lang
+
+// =============================================================================
+// Pure-Blood Procedural Audio Synthesizer (inspired by blood-lang.org's WASM Drum Machine!)
+// Synthesizes 32-bit float PCM directly in Blood WASM linear memory with zero heap allocations.
+// =============================================================================
+
+pub fn synth_audio_block(mut s: GameState, sample_rate: f32, mut pcm: [f32]) {
+    let sr = std.f32.clamp(sample_rate, 8000.0, 96000.0)
+    let dt = 1.0 / sr
+    let n = pcm.len()
+
+    for i in 0..n {
+        let mix: f32 = 0.0
+        for v in 0..s.voices.len() {
+            let kind = s.voices[v].kind
+            if kind == SFX_NONE { continue }
+
+            let t = s.voices[v].elapsed
+            let dur = s.voices[v].duration
+            if t >= dur {
+                s.voices[v].kind = SFX_NONE
+                continue
+            }
+
+            let env = 1.0 - (t / dur)
+            let env2 = env * env
+            let freq = s.voices[v].base_freq
+            let sample: f32 = 0.0
+
+            if kind == SFX_FLAP {
+                // Soft upward pitch-swept wing thump
+                let f = freq * (0.75 + (t / dur) * 0.9)
+                s.voices[v].phase += std.f32.TAU * f * dt
+                sample = std.f32.sin(s.voices[v].phase) * env2
+            } else if kind == SFX_MEDKIT {
+                // Bright harmonic 2-note heal arpeggio chime!
+                let f = if t < dur * 0.42 { freq } else { freq * 1.498 }
+                s.voices[v].phase += std.f32.TAU * f * dt
+                let p = s.voices[v].phase
+                sample = (std.f32.sin(p) * 0.65 + std.f32.sin(p * 2.0) * 0.35) * env
+            } else if kind == SFX_BORROW {
+                // Crisp crystalline near-miss ping
+                let f = freq * (1.0 + (t / dur) * 0.25)
+                s.voices[v].phase += std.f32.TAU * f * dt
+                sample = std.f32.sin(s.voices[v].phase) * env2
+            } else if kind == SFX_HEARTBEAT {
+                // Double-pulse lub-dub heartbeat when bleeding!
+                let sub = if t < dur * 0.35 {
+                    let e = 1.0 - (t / (dur * 0.35))
+                    e * e
+                } else if t > dur * 0.48 {
+                    let e = 1.0 - ((t - dur * 0.48) / (dur * 0.52))
+                    e * e * 0.72
+                } else {
+                    0.0
+                }
+                s.voices[v].phase += std.f32.TAU * freq * dt
+                sample = std.f32.sin(s.voices[v].phase) * sub
+            } else if kind == SFX_GRAZE {
+                // Metallic warning scrape
+                let f = freq * (1.1 - (t / dur) * 0.55)
+                s.voices[v].phase += std.f32.TAU * f * dt
+                let raw = std.f32.sin(s.voices[v].phase) + 0.5 * std.f32.sin(s.voices[v].phase * 2.73)
+                sample = std.f32.tanh(raw * 1.8) * env2
+            } else if kind == SFX_PHASE {
+                // Sci-fi Zero-GC Phase Dash sweep
+                let f = freq * (0.65 + (t / dur) * 1.9)
+                s.voices[v].phase += std.f32.TAU * f * dt
+                let p = s.voices[v].phase
+                sample = (std.f32.sin(p) * 0.6 + std.f32.sin(p * 1.5) * 0.4) * env
+            } else if kind == SFX_CRASH {
+                // Dramatic low-end impact drop
+                let f = freq * (1.0 - (t / dur) * 0.72)
+                s.voices[v].phase += std.f32.TAU * f * dt
+                let raw = std.f32.sin(s.voices[v].phase) + 0.6 * std.f32.sin(s.voices[v].phase * 3.17)
+                sample = std.f32.tanh(raw * 2.2) * env2
+            }
+
+            mix += sample * s.voices[v].gain
+            s.voices[v].elapsed = t + dt
+        }
+        pcm[i] = std.f32.clamp(mix, -0.92, 0.92)
+    }
+}

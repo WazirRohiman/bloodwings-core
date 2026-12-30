@@ -1,0 +1,332 @@
+namespace blood_lang
+
+pub const FB_WIDTH: u64 = 1280
+pub const FB_HEIGHT: u64 = 720
+pub const FB_BYTES: u64 = 3_686_400
+
+pub const MAX_OBSTACLES: u64 = 24
+pub const MAX_MEDKITS: u64 = 10
+pub const MAX_PARTICLES: u64 = 2048
+pub const MAX_STRESS_PARTICLES: u64 = 12000
+pub const MAX_AUDIO_VOICES: u64 = 12
+pub const MAX_TAPE_TICKS: u64 = 21600
+pub const MAX_HIGHLIGHTS: u64 = 16
+pub const FIXED_DT_MS: f32 = 16.666667
+
+pub const HL_NONE: u8 = 0
+pub const HL_CLUTCH_HEAL: u8 = 1
+pub const HL_PHASE_SMASH: u8 = 2
+pub const HL_NEAR_MISS: u8 = 3
+pub const HL_MEDKIT: u8 = 4
+pub const HL_SWERVE: u8 = 5
+
+/// Wide, breathable 3D flight skyway half-extents in world units.
+pub const CORRIDOR_HALF_W: f32 = 4.4
+pub const CORRIDOR_HALF_H: f32 = 2.75
+pub const BIRD_Z: f32 = 4.6
+pub const SPAWN_Z: f32 = 82.0
+pub const DESPAWN_Z: f32 = 0.8
+
+/// Input bitmask flags passed from desktop browser keyboard/mouse.
+pub const INPUT_UP: u32 = 1
+pub const INPUT_DOWN: u32 = 2
+pub const INPUT_LEFT: u32 = 4
+pub const INPUT_RIGHT: u32 = 8
+pub const INPUT_FLAP: u32 = 16
+pub const INPUT_PHASE: u32 = 32
+pub const INPUT_DILATE: u32 = 64
+
+/// Particle kind constants for `@derive(std.SoA)` 3D Phoenix particle engine.
+pub const PARTICLE_STAR: u8 = 0
+pub const PARTICLE_BLOOD: u8 = 1
+pub const PARTICLE_HEAL: u8 = 2
+pub const PARTICLE_BORROW: u8 = 3
+pub const PARTICLE_FLAME: u8 = 4
+pub const PARTICLE_EMBER: u8 = 5
+pub const PARTICLE_ASH: u8 = 6
+pub const PARTICLE_PLASMA: u8 = 7
+
+/// Audio voice kinds synthesized directly inside Blood WASM.
+pub const SFX_NONE: u8 = 0
+pub const SFX_FLAP: u8 = 1
+pub const SFX_MEDKIT: u8 = 2
+pub const SFX_BORROW: u8 = 3
+pub const SFX_HEARTBEAT: u8 = 4
+pub const SFX_GRAZE: u8 = 5
+pub const SFX_PHASE: u8 = 6
+pub const SFX_DILATE: u8 = 7
+pub const SFX_CRASH: u8 = 8
+
+@derive(Copy, Eq)
+pub enum GameMode {
+    Title
+    Playing
+    GameOver
+}
+
+@derive(Copy, Eq)
+pub enum DeathReason {
+    None
+    BledOut
+    ObstacleCrash
+}
+
+@derive(Copy, Eq)
+pub enum ObstacleKind {
+    TopBeam
+    BottomBeam
+    LeftWall
+    RightWall
+    CenterPillar
+    RingGate
+    MovingPiston
+}
+
+/// Structure-of-Arrays 3D particle via Blood's `@derive(std.SoA)`.
+/// Drives live Phoenix wingtip flames, vortex embers, thermal buoyancy,
+/// blood droplets, ash, and up to 12,000 stress entities with zero GC.
+@derive(Copy, std.SoA)
+pub struct Particle {
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub vx: f32
+    pub vy: f32
+    pub vz: f32
+    pub life: f32
+    pub max_life: f32
+    pub size: f32
+    pub kind: u8
+}
+
+@derive(Copy)
+pub struct Obstacle {
+    pub active: bool
+    pub kind: ObstacleKind
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub half_w: f32
+    pub half_h: f32
+    pub depth: f32
+    pub base_x: f32
+    pub base_y: f32
+    pub move_axis: u8
+    pub move_amp: f32
+    pub move_speed: f32
+    pub move_phase: f32
+    pub passed: bool
+    pub grazed: bool
+    pub hit: bool
+}
+
+@derive(Copy)
+pub struct MedKit {
+    pub active: bool
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub spin: f32
+    pub bob_phase: f32
+    pub golden: bool
+}
+
+pub struct Bird {
+    pub x: f32
+    pub y: f32
+    pub vx: f32
+    pub vy: f32
+    pub roll: f32
+    pub pitch: f32
+    pub wing_phase: f32
+    pub flap_pulse: f32
+    pub vitality: f32
+    pub bleed_timer: f32
+    pub bleed_max_timer: f32
+    pub is_bleeding: bool
+    pub bleed_severity: f32
+    pub bleed_drip_accum: f32
+    pub flame_accum: f32
+    pub heartbeat_accum: f32
+    pub phase_energy: f32
+    pub phase_timer: f32
+    pub dilate_energy: f32
+    pub dilate_active: bool
+    pub heal_flash: f32
+    pub hurt_flash: f32
+    pub borrow_flash: f32
+    pub invuln_timer: f32
+}
+
+@derive(Copy)
+pub struct AudioVoice {
+    pub kind: u8
+    pub phase: f32
+    pub elapsed: f32
+    pub duration: f32
+    pub base_freq: f32
+    pub gain: f32
+}
+
+@derive(Copy)
+pub struct DrawSlot {
+    pub z: f32
+    pub slot_kind: u8
+    pub index: u32
+}
+
+@derive(Copy)
+pub struct HighlightMark {
+    pub tick: u32
+    pub kind: u8
+    pub hype: f32
+}
+
+pub struct GameState {
+    pub mode: GameMode
+    pub death_reason: DeathReason
+    pub bird: Bird
+    pub obstacles: Vec<Obstacle>
+    pub medkits: Vec<MedKit>
+    pub particles: Particle.SoA
+    pub stress_particles: Particle.SoA
+    pub draw_order: Vec<DrawSlot>
+    pub voices: Vec<AudioVoice>
+    pub tape_inputs: Vec<u8>
+    pub highlights: Vec<HighlightMark>
+    pub tape_seed: u64
+    pub tape_len: u32
+    pub run_tick: u32
+    pub hl_count: u32
+    pub replay_active: bool
+    pub headless_verify: bool
+    pub replay_start_tick: u32
+    pub replay_end_tick: u32
+    pub replay_cursor: u32
+    pub replay_focus_tick: u32
+    pub replay_focus_kind: u8
+    pub replay_shot: u8
+    pub replay_cam_mode: u8
+    pub replay_orbit_yaw: f32
+    pub replay_orbit_pitch: f32
+    pub replay_orbit_zoom: f32
+    pub replay_subtick: u32
+    pub replay_slomo: bool
+    pub replay_cam_inited: bool
+    pub cam_x: f32
+    pub cam_y: f32
+    pub cam_z: f32
+    pub cam_tx: f32
+    pub cam_ty: f32
+    pub cam_tz: f32
+    pub cam_roll: f32
+    pub saved_score: f32
+    pub saved_distance: f32
+    pub saved_medkits: u32
+    pub saved_death_reason: DeathReason
+    pub particle_cursor: u64
+    pub rng: u64
+    pub vfx_rng: u64
+    pub sim_time: f32
+    pub tunnel_scroll: f32
+    pub speed: f32
+    pub distance: f32
+    pub score: f32
+    pub best_score: f32
+    pub medkits_won: u32
+    pub streak: u32
+    pub borrows: u32
+    pub spawn_accum: f32
+    pub medkit_accum: f32
+    pub wave_index: u32
+    pub shake: f32
+    pub fov_boost: f32
+    pub prev_input: u32
+    pub stress_active_count: u32
+    pub stress_checksum: f32
+    pub last_frame_allocs: u64
+    pub total_frames: u64
+    pub active_particles: u32
+}
+
+pub fn empty_obstacle() -> Obstacle {
+    Obstacle {
+        active: false
+        kind: .TopBeam
+        x: 0.0
+        y: 0.0
+        z: 0.0
+        half_w: 0.5
+        half_h: 0.5
+        depth: 1.2
+        base_x: 0.0
+        base_y: 0.0
+        move_axis: 0
+        move_amp: 0.0
+        move_speed: 0.0
+        move_phase: 0.0
+        passed: false
+        grazed: false
+        hit: false
+    }
+}
+
+pub fn empty_medkit() -> MedKit {
+    MedKit {
+        active: false
+        x: 0.0
+        y: 0.0
+        z: 0.0
+        spin: 0.0
+        bob_phase: 0.0
+        golden: false
+    }
+}
+
+pub fn empty_highlight() -> HighlightMark {
+    HighlightMark {
+        tick: 0
+        kind: HL_NONE
+        hype: 0.0
+    }
+}
+
+pub fn empty_voice() -> AudioVoice {
+    AudioVoice {
+        kind: SFX_NONE
+        phase: 0.0
+        elapsed: 0.0
+        duration: 0.0
+        base_freq: 0.0
+        gain: 0.0
+    }
+}
+
+pub fn default_bird() -> Bird {
+    Bird {
+        x: 0.0
+        y: 0.2
+        vx: 0.0
+        vy: 0.0
+        roll: 0.0
+        pitch: 0.0
+        wing_phase: 0.0
+        flap_pulse: 0.0
+        vitality: 100.0
+        bleed_timer: 12.0
+        bleed_max_timer: 12.0
+        is_bleeding: false
+        bleed_severity: 0.0
+        bleed_drip_accum: 0.0
+        flame_accum: 0.0
+        heartbeat_accum: 0.0
+        phase_energy: 50.0
+        phase_timer: 0.0
+        dilate_energy: 100.0
+        dilate_active: false
+        heal_flash: 0.0
+        hurt_flash: 0.0
+        borrow_flash: 0.0
+        invuln_timer: 0.0
+    }
+}
